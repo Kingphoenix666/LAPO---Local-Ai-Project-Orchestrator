@@ -20,7 +20,8 @@
 </div>
 
 
-<img width="2560" height="1392" alt="LAPO_V1 1 0" src="https://github.com/user-attachments/assets/6a296a54-0eca-4d6f-b6eb-4afa1fed70c0" />
+<img width="1650" height="1008" alt="LAPO_V1 2 0" src="https://github.com/user-attachments/assets/b4d50133-79a2-4935-a64e-5b5da3ec840d" />
+
 
 
 
