@@ -131,6 +131,56 @@ def _resolve_native_node_cli(argv: List[str], cwd: Path) -> Optional[List[str]]:
     return None
 
 
+_PS_UTF8_PREAMBLE = (
+    "$__lapoUtf8 = New-Object System.Text.UTF8Encoding $false; "
+    "try { [Console]::InputEncoding = $__lapoUtf8 } catch {}; "
+    "try { [Console]::OutputEncoding = $__lapoUtf8 } catch {}; "
+    "$OutputEncoding = $__lapoUtf8; "
+    "$PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'; "
+    "$PSDefaultParameterValues['Set-Content:Encoding'] = 'utf8'; "
+)
+_PS_TWO_ARG_FLAGS = {
+    "-executionpolicy", "-ep", "-windowstyle", "-w",
+    "-inputformat", "-if", "-outputformat", "-of", "-workingdirectory", "-wd",
+}
+
+
+def _ps_single_quote(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _wrap_powershell_utf8(full_argv: List[str]) -> List[str]:
+    """Ensure PowerShell/pwsh commands default to UTF-8 (no BOM) without altering allowlist parsing."""
+    if not full_argv or Path(full_argv[0]).stem.lower() not in ("powershell", "pwsh"):
+        return full_argv
+    i = 1
+    while i < len(full_argv):
+        tok = full_argv[i].lower()
+        if tok in _PS_TWO_ARG_FLAGS:
+            i += 2
+            continue
+        if tok in ("-command", "-c") and i + 1 < len(full_argv):
+            body = " ".join(full_argv[i + 1 :])
+            return full_argv[:i] + ["-Command", _PS_UTF8_PREAMBLE + body]
+        if tok in ("-file", "-f") and i + 1 < len(full_argv):
+            script_path = full_argv[i + 1]
+            script_args = full_argv[i + 2 :]
+            if "/" not in script_path and "\\" not in script_path and not Path(script_path).is_absolute():
+                script_path = ".\\" + script_path
+            quoted_args = "".join(" " + _ps_single_quote(a) for a in script_args)
+            ps_cmd = (
+                f"{_PS_UTF8_PREAMBLE}$global:LASTEXITCODE = 0; "
+                f"& {_ps_single_quote(script_path)}{quoted_args}; "
+                "$__lapoOk = $?; "
+                "if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE } "
+                "elseif (-not $__lapoOk) { exit 1 } "
+                "else { exit 0 }"
+            )
+            return full_argv[:i] + ["-Command", ps_cmd]
+        i += 1
+    return full_argv
+
+
 def _strip_matching_outer_quotes(token: str) -> str:
     if len(token) >= 2 and token[0] == token[-1] and token[0] in ('"', "'"):
         return token[1:-1]
@@ -154,6 +204,8 @@ class VerificationManager:
         env["NO_PROXY"] = NO_PROXY_HOSTS
         env["no_proxy"] = NO_PROXY_HOSTS
         env["NO_COLOR"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUTF8"] = "1"
 
         active_proxy = active_proxy_override
         if active_proxy is None:
@@ -274,7 +326,7 @@ class VerificationManager:
         if native is not None:
             full_argv = native
         else:
-            full_argv = [resolve_executable(tokens[0])] + tokens[1:]
+            full_argv = _wrap_powershell_utf8([resolve_executable(tokens[0])] + tokens[1:])
 
         return subprocess.run(
             full_argv,
@@ -316,9 +368,13 @@ class VerificationManager:
         try:
             proc = self._run_tokens(tokens, timeout_s=timeout_s)
             dur = round(time.time() - start, 3)
-            clean_stdout = strip_ansi(proc.stdout or "")[-4000:]
-            clean_stderr = strip_ansi(proc.stderr or "")[-4000:]
-            return VerificationCommandResult(
+            full_stdout = strip_ansi(proc.stdout or "")
+            full_stderr = strip_ansi(proc.stderr or "")
+            stdout_truncated = len(full_stdout) > 4000
+            stderr_truncated = len(full_stderr) > 4000
+            clean_stdout = full_stdout[-4000:]
+            clean_stderr = full_stderr[-4000:]
+            res = VerificationCommandResult(
                 command=cmd_str,
                 exit_code=proc.returncode,
                 passed=(proc.returncode == 0),
@@ -326,6 +382,23 @@ class VerificationManager:
                 stderr=clean_stderr,
                 duration_s=dur,
             )
+            if stdout_truncated or stderr_truncated:
+                try:
+                    self.config.logs_dir.mkdir(parents=True, exist_ok=True)
+                    log_name = f"terminal_{int(time.time() * 1000)}_{os.getpid()}.log"
+                    log_path = self.config.logs_dir / log_name
+                    log_body = (
+                        f"COMMAND: {cmd_str}\nEXIT_CODE: {proc.returncode}\nDURATION_S: {dur}\n"
+                        f"=== STDOUT ({len(full_stdout)} chars) ===\n{full_stdout}\n"
+                        f"=== STDERR ({len(full_stderr)} chars) ===\n{full_stderr}\n"
+                    )
+                    log_path.write_text(log_body, encoding="utf-8")
+                    res._full_output_path = f".orchestrator/logs/{log_name}"  # type: ignore[attr-defined]
+                    res._stdout_truncated = stdout_truncated  # type: ignore[attr-defined]
+                    res._stderr_truncated = stderr_truncated  # type: ignore[attr-defined]
+                except Exception:
+                    pass
+            return res
         except Exception as err:
             dur = round(time.time() - start, 3)
             return VerificationCommandResult(

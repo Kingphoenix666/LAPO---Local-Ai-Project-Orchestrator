@@ -5,6 +5,7 @@ Shared identically by GUI and CLI sessions.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -25,6 +26,17 @@ PLACEHOLDER_MAX_CHARS = 100
 PLACEHOLDER_MARKERS = ("export {};", "TODO", "Pending phase implementation", "pass")
 SHRINK_GUARD_MIN_EXISTING_BYTES = 4096
 SHRINK_GUARD_MAX_DROP_RATIO = 0.45  # Block >45% size drop on files >=4KB unless allow_shrink=True
+COMPACTION_STUB_PREFIX = "[compacted from history:"
+COMPACTION_STUB_PREFIXES = (
+    "[ORCHESTRATOR COMPACTED",
+    "[compacted from history:",
+)
+_COMPACTION_STUB_RECEIPT_RE = re.compile(
+    r"\[(?:ORCHESTRATOR COMPACTED(?:\s*\(compacted from history\))?|compacted from history):.*?"
+    r"(?:ALREADY\s+(?:sent\s*&\s*)?written(?:\s+intact)?\s+to\s+disk|NEVER\s+copy,\s*echo,\s*or\s+imitate)",
+    re.IGNORECASE | re.DOTALL,
+)
+_TERMINAL_LOG_NAME_RE = re.compile(r"^terminal_[A-Za-z0-9_.-]+\.log$")
 
 
 TOOLS_SCHEMA: List[Dict[str, Any]] = [
@@ -65,7 +77,7 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
                 "type": "object",
                 "properties": {
                     "query": {"type": "string"},
-                    "path": {"type": "string", "description": "Optional relative subfolder (default '.')."},
+                    "path": {"type": "string", "description": "Optional relative file or subfolder (default '.')."},
                     "is_regex": {"type": "boolean", "description": "Treat query as regular expression."},
                 },
                 "required": ["query"],
@@ -365,7 +377,119 @@ class WorkspaceTools:
             raise PermissionError("Specify a file inside the Skills directory.")
         return resolved, rel_posix
 
+    def _resolve_readonly_terminal_log(self, rel_path: str) -> Optional[Tuple[Path, str]]:
+        """Allow read-only access solely to LAPO-saved terminal logs in .orchestrator/logs/terminal_*.log."""
+        norm = (rel_path or "").strip().replace("\\", "/")
+        while norm.startswith("./"):
+            norm = norm[2:]
+        if not norm.startswith(".orchestrator/logs/terminal_"):
+            return None
+        logs_root = self.config.logs_dir.resolve()
+        candidate = (self.workspace_root / norm)
+        resolved = candidate.resolve()
+        try:
+            rel_to_logs = resolved.relative_to(logs_root)
+        except ValueError:
+            raise PermissionError("Terminal log path traversal blocked.")
+        if len(rel_to_logs.parts) != 1 or not _TERMINAL_LOG_NAME_RE.fullmatch(rel_to_logs.parts[0]):
+            raise PermissionError("Access denied: only terminal_*.log files may be read from .orchestrator/logs.")
+        self._check_no_symlink_escape(logs_root, candidate)
+        return resolved, f".orchestrator/logs/{rel_to_logs.parts[0]}"
+
+    def _snapshot_locked_files(self) -> Dict[str, Tuple[Path, str, bytes]]:
+        snap: Dict[str, Tuple[Path, str, bytes]] = {}
+        if not hasattr(self.lock_manager, "list_locks_dicts"):
+            return snap
+        try:
+            entries = self.lock_manager.list_locks_dicts() or []
+        except Exception:
+            return snap
+        for item in entries:
+            rel = str(item.get("path") or "").strip().replace("\\", "/")
+            if not rel:
+                continue
+            p = (self.workspace_root / rel).resolve()
+            try:
+                p.relative_to(self.workspace_root)
+            except ValueError:
+                continue
+            if p.is_file():
+                try:
+                    if p.stat().st_size <= self.config.max_file_size_bytes:
+                        raw = p.read_bytes()
+                        snap[rel] = (p, hashlib.sha256(raw).hexdigest(), raw)
+                except Exception:
+                    continue
+        return snap
+
+    def _verify_and_guard_locked_files(
+        self,
+        pre_snap: Dict[str, Tuple[Path, str, bytes]],
+    ) -> Optional[Dict[str, Any]]:
+        if not pre_snap:
+            return None
+        violated: List[Dict[str, Any]] = []
+        auto_restore = bool(getattr(self.config, "auto_restore_locked_on_terminal", True))
+        for rel, (path_obj, old_sha, old_bytes) in pre_snap.items():
+            if not path_obj.is_file():
+                new_sha = None
+                status = "deleted"
+                rogue_backup = None
+            else:
+                cur_bytes = path_obj.read_bytes()
+                new_sha = hashlib.sha256(cur_bytes).hexdigest()
+                if new_sha == old_sha:
+                    continue
+                status = "modified"
+                rogue_backup = self._backup_existing_file(path_obj, f"terminal_violation__{rel}")
+            restored = False
+            if auto_restore:
+                path_obj.parent.mkdir(parents=True, exist_ok=True)
+                tmp_path = path_obj.with_name(f"{path_obj.name}.lapo_restore.tmp")
+                tmp_path.write_bytes(old_bytes)
+                os.replace(tmp_path, path_obj)
+                restored = True
+            violated.append(
+                {
+                    "path": rel,
+                    "change": status,
+                    "locked_sha256": old_sha,
+                    "observed_sha256": new_sha,
+                    "auto_restored": restored,
+                    "mutated_copy_backup": rogue_backup,
+                }
+            )
+        if not violated:
+            return None
+        names = [v["path"] for v in violated]
+        action_msg = (
+            "LAPO automatically restored them byte-for-byte to their locked state."
+            if auto_restore
+            else "Auto-restore is disabled; locked file integrity is now violated."
+        )
+        self.events.emit(
+            EventType.LOG,
+            f"[LOCK GUARD / run_terminal] Command altered locked file(s): {names}. {action_msg}",
+            data={"violated": violated, "auto_restored": auto_restore},
+            level="warning",
+        )
+        return {
+            "locked_files_altered": violated,
+            "auto_restored": auto_restore,
+            "warning": (
+                f"LOCKED_FILE_TERMINAL_SIDE_EFFECT: Command altered locked prior-phase file(s) {names}. "
+                f"{action_msg} Do NOT re-run scripts that overwrite locked deliverables."
+            ),
+        }
+
     def _validate_content_safety(self, content: str) -> None:
+        stripped = content.lstrip()
+        if any(stripped.startswith(p) for p in COMPACTION_STUB_PREFIXES) or _COMPACTION_STUB_RECEIPT_RE.search(content):
+            raise ValueError(
+                "COMPACTION_STUB_BLOCKED: Refused to write LAPO history compaction placeholder text to disk. "
+                "Do NOT copy or imitate '[ORCHESTRATOR COMPACTED ...]' or '[compacted from history: ...]' stubs "
+                "into write_file or patch_file; provide the real file content instead."
+            )
         encoded = content.encode("utf-8")
         if len(encoded) > self.config.max_file_size_bytes:
             raise ValueError(
@@ -526,11 +650,18 @@ class WorkspaceTools:
                 return json.dumps({"path": rel_posix, "entries": entries}, ensure_ascii=False)
 
             if name == "read_file":
-                target, rel_posix = self._resolve_workspace_path(args["path"])
+                log_target = self._resolve_readonly_terminal_log(args["path"])
+                if log_target is not None:
+                    target, rel_posix = log_target
+                    is_terminal_log = True
+                else:
+                    target, rel_posix = self._resolve_workspace_path(args["path"])
+                    is_terminal_log = False
                 if not target.is_file():
                     return json.dumps({"error": f"File not found: {rel_posix}"})
                 raw_text = target.read_text(encoding="utf-8", errors="replace")
-                self.lock_manager.record_read(rel_posix)
+                if not is_terminal_log:
+                    self.lock_manager.record_read(rel_posix)
 
                 lines = raw_text.splitlines(keepends=True)
                 total_lines = len(lines)
@@ -563,25 +694,34 @@ class WorkspaceTools:
                 compiled = re.compile(query) if is_regex else None
                 matches: List[str] = []
 
+                def _scan_file(fpath: Path) -> bool:
+                    try:
+                        if fpath.stat().st_size > self.config.max_file_size_bytes:
+                            return False
+                        rel = fpath.resolve().relative_to(self.workspace_root).as_posix()
+                        text = fpath.read_text(encoding="utf-8", errors="ignore")
+                        for idx, line in enumerate(text.splitlines(), 1):
+                            hit = bool(compiled.search(line)) if compiled else (query in line)
+                            if hit:
+                                matches.append(f"{rel}:{idx}: {line.strip()[:200]}")
+                                if len(matches) >= 60:
+                                    return True
+                    except Exception:
+                        return False
+                    return False
+
+                if search_root.is_file():
+                    if _scan_file(search_root):
+                        return json.dumps({"matches": matches, "truncated": True}, ensure_ascii=False)
+                    return json.dumps({"matches": matches, "truncated": False}, ensure_ascii=False)
+
                 for root_dir, dirnames, filenames in os.walk(search_root):
                     dirnames[:] = [d for d in sorted(dirnames) if d not in IGNORED_DIR_NAMES]
                     for fname in sorted(filenames):
                         if fname == "user_request.json" or fname.startswith("readed_user_request_"):
                             continue
-                        fpath = Path(root_dir) / fname
-                        try:
-                            if fpath.stat().st_size > self.config.max_file_size_bytes:
-                                continue
-                            rel = fpath.resolve().relative_to(self.workspace_root).as_posix()
-                            text = fpath.read_text(encoding="utf-8", errors="ignore")
-                            for idx, line in enumerate(text.splitlines(), 1):
-                                hit = bool(compiled.search(line)) if compiled else (query in line)
-                                if hit:
-                                    matches.append(f"{rel}:{idx}: {line.strip()[:200]}")
-                                    if len(matches) >= 60:
-                                        return json.dumps({"matches": matches, "truncated": True}, ensure_ascii=False)
-                        except Exception:
-                            continue
+                        if _scan_file(Path(root_dir) / fname):
+                            return json.dumps({"matches": matches, "truncated": True}, ensure_ascii=False)
 
                 return json.dumps({"matches": matches, "truncated": False}, ensure_ascii=False)
 
@@ -609,6 +749,8 @@ class WorkspaceTools:
                 )
                 if not allowed:
                     raise PermissionError(reason)
+
+                self._validate_content_safety(new_str)
 
                 # Pragmatic auto-heal: creating missing file or replacing empty placeholder
                 if not is_existing or is_placeholder:
@@ -716,11 +858,13 @@ class WorkspaceTools:
                     raise PermissionError("Invalid backup_name.")
 
                 backups_root = self.config.backups_dir.resolve()
-                backup_file = (backups_root / raw_backup).resolve()
+                backup_candidate = backups_root / raw_backup
+                backup_file = backup_candidate.resolve()
                 try:
                     backup_file.relative_to(backups_root)
                 except ValueError:
                     raise PermissionError("Backup path traversal blocked.")
+                self._check_no_symlink_escape(backups_root, backup_candidate)
                 if not backup_file.is_file():
                     return json.dumps({"error": f"Backup not found: {raw_backup}"}, ensure_ascii=False)
 
@@ -785,8 +929,17 @@ class WorkspaceTools:
 
                 start_line = args.get("start_line")
                 end_line = args.get("end_line")
+                if start_line is not None and end_line is not None and int(end_line) < int(start_line):
+                    return json.dumps(
+                        {"error": f"Invalid line range: end_line ({end_line}) must be >= start_line ({start_line})."},
+                        ensure_ascii=False,
+                    )
+                if total_lines == 0:
+                    return ""
                 if start_line is not None or end_line is not None:
                     s_idx = max(1, int(start_line or 1)) - 1
+                    if s_idx >= total_lines:
+                        return f"[END OF FILE: requested start_line={s_idx + 1} exceeds total_lines={total_lines}]"
                     e_idx = int(end_line) if end_line is not None else total_lines
                     out = "".join(lines[s_idx:e_idx])
                 else:
@@ -825,8 +978,22 @@ class WorkspaceTools:
             if name == "run_terminal":
                 cmd_str = str(args.get("command", "")).strip()
                 allowlist = list(self.config.allowed_commands) + list(self._get_active_verification_commands())
+                pre_lock_snap = self._snapshot_locked_files()
                 res = self.verification_manager.run_single_allowed_command(cmd_str, allowlist)
-                return json.dumps(res.to_dict(), indent=2, ensure_ascii=False)
+                lock_guard_report = self._verify_and_guard_locked_files(pre_lock_snap)
+                payload = res.to_dict()
+                full_log_path = getattr(res, "_full_output_path", None)
+                if full_log_path:
+                    payload["stdout_truncated"] = bool(getattr(res, "_stdout_truncated", False))
+                    payload["stderr_truncated"] = bool(getattr(res, "_stderr_truncated", False))
+                    payload["full_output_path"] = full_log_path
+                    payload["read_hint"] = (
+                        f"Output was truncated to the last 4000 chars. Use "
+                        f"read_file(path='{full_log_path}', start_line=1, end_line=200) to inspect full output."
+                    )
+                if lock_guard_report is not None:
+                    payload["locked_file_guard"] = lock_guard_report
+                return json.dumps(payload, indent=2, ensure_ascii=False)
 
             if name == "complete_phase":
                 if self._on_complete_phase is None:

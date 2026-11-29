@@ -62,7 +62,7 @@ CONTINUATION_REPORT_SCHEMA: Dict[str, Any] = {
 
 _TS_JS_EXTENSIONS = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}
 _TS_SYMBOL_RE = re.compile(
-    r"^(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:abstract\s+)?"
+    r"^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?(?:abstract\s+)?"
     r"(function|class|interface|type|enum|const)\s+([A-Za-z_$][A-Za-z0-9_$]*)"
 )
 

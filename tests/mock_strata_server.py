@@ -29,6 +29,8 @@ class MockStrataServer:
         self.n_ctx = n_ctx
         self.enable_tokenize = enable_tokenize
         self.unload_succeeds = unload_succeeds
+        self.status_payload: Dict[str, Any] = {"service": "strata", "status": "ok", "loaded": True, "engine": "0.1.70"}
+        self.metrics_payload: Optional[Dict[str, Any]] = None
 
         self.scripted_replies: List[ScriptedReply] = []
         self.recorded_chat_requests: List[Dict[str, Any]] = []
@@ -83,8 +85,15 @@ class MockStrataServer:
                     )
                     return
 
-                if self.path == "/status":
-                    self._send_json(200, {"status": "ok"})
+                if self.path in ("/status", "/v1/status"):
+                    self._send_json(200, parent.status_payload)
+                    return
+
+                if self.path == "/metrics":
+                    if parent.metrics_payload is not None:
+                        self._send_json(200, parent.metrics_payload)
+                    else:
+                        self._send_json(404, {"error": "metrics disabled"})
                     return
 
                 if self.path == "/slots":

@@ -8,7 +8,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from lapo.adapters.strata_adapter import StrataAdapter, is_loopback_url
+from lapo.adapters.strata_adapter import (
+    ENGINE_FAULT,
+    ENGINE_READY,
+    ENGINE_RESTARTING,
+    ENGINE_TERMINATED,
+    StrataAdapter,
+    is_loopback_url,
+)
 from lapo.config import RuntimeConfig
 from lapo.models import ModelAvailability
 from tests.mock_strata_server import MockStrataServer
@@ -129,6 +136,115 @@ class TestStrataAdapter(unittest.TestCase):
             with patch("lapo.adapters.strata_adapter._resolve_cli_binary", return_value=None):
                 ok, _ = adapter.unload_model()
             self.assertFalse(ok)
+
+
+    def test_engine_fault_separated_from_terminated_and_oom(self) -> None:
+        st_fault, detail_fault = StrataAdapter._classify_engine_state(
+            {"loaded": False, "engine_error": "Engine fault: Access Violation 0xC0000005"},
+            reachable=True,
+        )
+        self.assertEqual(st_fault, ENGINE_FAULT)
+        self.assertIn("0xC0000005", detail_fault or "")
+
+        st_term, _ = StrataAdapter._classify_engine_state(
+            {"loaded": False, "error": "Engine terminated after restart limit"},
+            reachable=True,
+        )
+        self.assertEqual(st_term, ENGINE_TERMINATED)
+
+        st_restart, _ = StrataAdapter._classify_engine_state(
+            {"state": "restarting", "loaded": False},
+            reachable=True,
+        )
+        self.assertEqual(st_restart, ENGINE_RESTARTING)
+
+        st_ready, _ = StrataAdapter._classify_engine_state({"loaded": True, "service": "strata"}, reachable=True)
+        self.assertEqual(st_ready, ENGINE_READY)
+
+    def test_inspect_server_separates_component_versions_and_context_dict(self) -> None:
+        with MockStrataServer(model_id="qwen-gyro", n_ctx=0) as srv:
+            srv.status_payload = {
+                "service": "strata",
+                "loaded": True,
+                "engine": "0.1.64",
+                "context": {"native": 524288, "max_positions": 524288},
+            }
+            cfg = RuntimeConfig(workspace_dir=self.ws, api_base_url=srv.base_url, model_name="qwen-gyro")
+            adapter = StrataAdapter(cfg)
+            with patch.object(
+                adapter,
+                "_query_strata_cli_versions",
+                return_value={"app": "0.2.23", "control": "0.1.70"},
+            ):
+                insp = adapter.inspect_server()
+
+            self.assertTrue(insp.reachable)
+            self.assertEqual(insp.detected_context_tokens, 524288)
+            self.assertEqual(insp.engine_version, "0.1.64")
+            self.assertEqual(insp.component_versions["app"], "0.2.23")
+            self.assertEqual(insp.component_versions["control"], "0.1.70")
+            self.assertEqual(insp.component_versions["engine"], "0.1.64")
+
+    def test_strata_0223_telemetry_expert_tier_delta_vs_gauge(self) -> None:
+        from lapo.core.usage_ledger import UsageLedger
+
+        cfg = RuntimeConfig(workspace_dir=self.ws, model_name="qwen-gyro")
+        cfg.ensure_orchestrator_dirs()
+        ledger = UsageLedger(cfg)
+        start_snap = {
+            "totals": {
+                "since": 1000.0,
+                "requests": 1,
+                "prompt_tokens": 1000,
+                "reused": 200,
+                "output_tokens": 100,
+                "decode_ms": 2000.0,
+                "drafts_offered": 50,
+                "drafts_accepted": 30,
+                "ram_blobs": 10,
+                "file_blobs": 5,
+                "file_mb": 12.5,
+                "hit_rate": 0.72,
+                "pcie_share": 0.25,
+            }
+        }
+        end_snap = {
+            "engine": {"expert_slots": 2801, "experts": 24576, "expert_cache_mib": 3487, "drafting": "dflash2", "kv": "int8"},
+            "totals": {
+                "since": 1000.0,
+                "requests": 3,
+                "prompt_tokens": 3000,
+                "reused": 1200,
+                "output_tokens": 600,
+                "decode_ms": 12000.0,
+                "drafts_offered": 150,
+                "drafts_accepted": 105,
+                "ram_blobs": 40,
+                "file_blobs": 15,
+                "file_mb": 42.5,
+                "hit_rate": 0.81,
+                "pcie_share": 0.22,
+            },
+            "hardware": {"gpu_util": 55, "gpu_mem_used": 12000000000, "ram_used": 28000000000},
+            "hardware_static": {"gpu_name": "NVIDIA GeForce RTX 4070", "cpu_name": "i5-13600K"},
+        }
+        ledger.mark_started(
+            detected_ctx=524288,
+            engine_version="0.1.64",
+            strata_metrics_snapshot=start_snap,
+            component_versions={"app": "0.2.23", "control": "0.1.70", "engine": "0.1.64"},
+        )
+        ledger.record_strata_metrics_end(end_snap)
+
+        et = ledger.data["strata_expert_tier"]
+        self.assertEqual(et["ram_blobs_delta"], 30)
+        self.assertEqual(et["file_blobs_delta"], 10)
+        self.assertEqual(et["file_mb_delta"], 30.0)
+        # Gauges MUST NOT be subtracted like counters
+        self.assertEqual(et["hit_rate"], 0.81)
+        self.assertEqual(et["pcie_share"], 0.22)
+        self.assertEqual(et["drafting"], "dflash2")
+        self.assertEqual(ledger.data["system_hardware_snapshot"]["gpu_name"], "NVIDIA GeForce RTX 4070")
 
 
 if __name__ == "__main__":

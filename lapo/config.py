@@ -153,31 +153,91 @@ STRATA_HOTROD_PROFILES: Dict[str, Dict[str, Any]] = {
         "max_gen_tokens": 32768,
         "thought_watchdog_max_chars": 32000,
         "recommended_engine": "0.1.67",
-        "strata_flags": ["--max-context", "262144", "--kv", "int8", "--kv-resident", "32768", "--vram-reserve-mib", "1024", "--draft", "dflash2"],
+        "tested_engines": ["0.1.67"],
+        "verified_on_hardware": True,
+        "budget_caution": "High context (256K) with --kv-resident 32768 and --vram-reserve-mib 1024; monitor VRAM/RAM headroom.",
+        "strata_flags": [
+            "--max-context", "262144",
+            "--kv", "int8",
+            "--kv-resident", "32768",
+            "--vram-reserve-mib", "1024",
+            "--mmap-experts",
+            "--spec", "4",
+            "--spec-min-p", "0.5",
+        ],
     },
     "gyro_m_512k": {
         "label": "Deep Context (Gyro-M 512K YARN int8)",
         "context_setting": 524288,
         "max_gen_tokens": 32768,
         "thought_watchdog_max_chars": 36000,
-        "recommended_engine": "0.1.67",
-        "strata_flags": ["--max-context", "524288", "--kv", "int8", "--draft", "dflash2"],
+        "recommended_engine": "0.1.64",
+        "tested_engines": ["0.1.64"],
+        "verified_on_hardware": False,
+        "budget_caution": "512K YARN context with --mmap-experts; high memory footprint on 12GB VRAM / 32GB RAM systems.",
+        "strata_flags": [
+            "--max-context", "524288",
+            "--rope-scaling", "yarn",
+            "--rope-scale", "2",
+            "--kv", "int8",
+            "--mmap-experts",
+            "--vram-reserve-mib", "512",
+            "--spec", "4",
+            "--spec-min-p", "0.5",
+        ],
     },
     "coder_iq1_m_128k": {
-        "label": "Fast Coder (Coder IQ1_M 128K int8 MTP)",
+        "label": "Fast Coder (Coder IQ1_M 128K int8)",
         "context_setting": 131072,
         "max_gen_tokens": 32768,
         "thought_watchdog_max_chars": 24000,
         "recommended_engine": "0.1.67",
-        "strata_flags": ["--max-context", "131072", "--kv", "int8", "--kv-resident", "32768", "--vram-reserve-mib", "1024", "--draft", "mtp"],
+        "tested_engines": [],
+        "verified_on_hardware": False,
+        "budget_caution": "Experimental 128K context scaling for Coder IQ1_M; verify stability before unattended runs.",
+        "strata_flags": [
+            "--max-context", "131072",
+            "--kv", "int8",
+            "--kv-resident", "32768",
+            "--vram-reserve-mib", "1024",
+            "--resident-experts",
+        ],
     },
     "coder_iq1_m_64k": {
-        "label": "Lightweight Coder (Coder IQ1_M 64K int8 MTP)",
+        "label": "Lightweight Coder (Coder IQ1_M 64K k8v4)",
         "context_setting": 65536,
         "max_gen_tokens": 32768,
         "thought_watchdog_max_chars": 20000,
-        "recommended_engine": "0.1.67",
-        "strata_flags": ["--max-context", "65536", "--kv", "int8", "--draft", "mtp"],
+        "recommended_engine": "0.1.66",
+        "tested_engines": ["0.1.66"],
+        "verified_on_hardware": True,
+        "budget_caution": "Uses --resident-experts at 64K context; verify available VRAM before enabling.",
+        "strata_flags": [
+            "--max-context", "65536",
+            "--kv", "k8v4",
+            "--resident-experts",
+            "--spec", "4",
+            "--spec-min-p", "0.5",
+        ],
+    },
+    "coder_iq1_m_64k_mtp_int8": {
+        "label": "Coder IQ1_M (64K int8 + MTP Draft)",
+        "context_setting": 65536,
+        "max_gen_tokens": 32768,
+        "thought_watchdog_max_chars": 20000,
+        "recommended_engine": "0.1.66",
+        "tested_engines": ["0.1.66"],
+        "verified_on_hardware": True,
+        "budget_caution": "Ablation profile with --draft mtp and int8 KV at 64K context.",
+        "env": {"STRATA_HC_SPLIT": "0"},
+        "strata_flags": [
+            "--max-context", "65536",
+            "--kv", "int8",
+            "--draft", "mtp",
+            "--resident-experts",
+            "--spec", "4",
+            "--spec-min-p", "0.5",
+        ],
     },
 }
 @dataclass
@@ -207,9 +267,15 @@ class RuntimeConfig:
     inject_ast_map_on_compaction: bool = True
     strata_telemetry_enabled: bool = True
 
-    # Autonomous execution controls
+    # Autonomous execution controls & execution budget caps
     unattended_auto_verify: bool = True
     auto_install_deps: bool = True
+    max_turns: int = 5000
+    max_elapsed_seconds: Optional[float] = None
+    max_errors: Optional[int] = None
+    max_same_file_edits: Optional[int] = 4
+    max_read_probe_streak: Optional[int] = 6
+    auto_restore_locked_on_terminal: bool = True
 
     # Inference & resilience parameters
     temperature: float = 0.15
@@ -255,6 +321,16 @@ class RuntimeConfig:
             raise ValueError("thought_watchdog_max_chars must be >= 0.")
         if self.max_compaction_summary_chars < 500:
             raise ValueError("max_compaction_summary_chars must be at least 500.")
+        if self.max_turns < 1:
+            raise ValueError("max_turns must be at least 1.")
+        if self.max_elapsed_seconds is not None and float(self.max_elapsed_seconds) <= 0:
+            raise ValueError("max_elapsed_seconds must be positive when set.")
+        if self.max_errors is not None and int(self.max_errors) < 1:
+            raise ValueError("max_errors must be at least 1 when set.")
+        if self.max_same_file_edits is not None and int(self.max_same_file_edits) < 0:
+            raise ValueError("max_same_file_edits must be >= 0 (use 0 or None to disable).")
+        if self.max_read_probe_streak is not None and int(self.max_read_probe_streak) < 0:
+            raise ValueError("max_read_probe_streak must be >= 0 (use 0 or None to disable).")
 
     @property
     def server_url(self) -> str:
@@ -339,6 +415,12 @@ class RuntimeConfig:
             "strata_telemetry_enabled": self.strata_telemetry_enabled,
             "unattended_auto_verify": self.unattended_auto_verify,
             "auto_install_deps": self.auto_install_deps,
+            "max_turns": self.max_turns,
+            "max_elapsed_seconds": self.max_elapsed_seconds,
+            "max_errors": self.max_errors,
+            "max_same_file_edits": self.max_same_file_edits,
+            "max_read_probe_streak": self.max_read_probe_streak,
+            "auto_restore_locked_on_terminal": self.auto_restore_locked_on_terminal,
             "temperature": self.temperature,
             "tool_protocol": self.tool_protocol,
             "connect_timeout_s": self.connect_timeout_s,
@@ -389,6 +471,22 @@ class RuntimeConfig:
             strata_telemetry_enabled=bool(data.get("strata_telemetry_enabled", True)),
             unattended_auto_verify=bool(data.get("unattended_auto_verify", True)),
             auto_install_deps=bool(data.get("auto_install_deps", True)),
+            max_turns=int(data.get("max_turns", 5000)),
+            max_elapsed_seconds=(
+                float(data["max_elapsed_seconds"]) if data.get("max_elapsed_seconds") is not None else None
+            ),
+            max_errors=(int(data["max_errors"]) if data.get("max_errors") is not None else None),
+            max_same_file_edits=(
+                int(data["max_same_file_edits"])
+                if "max_same_file_edits" in data and data["max_same_file_edits"] is not None
+                else (None if "max_same_file_edits" in data else 4)
+            ),
+            max_read_probe_streak=(
+                int(data["max_read_probe_streak"])
+                if "max_read_probe_streak" in data and data["max_read_probe_streak"] is not None
+                else (None if "max_read_probe_streak" in data else 6)
+            ),
+            auto_restore_locked_on_terminal=bool(data.get("auto_restore_locked_on_terminal", True)),
             temperature=float(data.get("temperature", 0.15)),
             tool_protocol=str(data.get("tool_protocol", "auto")),
             connect_timeout_s=int(data.get("connect_timeout_s", 30)),

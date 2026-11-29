@@ -446,9 +446,10 @@ class ProjectOrchestrator:
                     c_body = parsed_args["content"]
                     path_lbl = str(parsed_args.get("path") or "unknown")
                     receipt = (
-                        f"[compacted from history: actual {len(c_body)} chars, "
-                        f"{c_body.count(chr(10)) + 1} lines for {path_lbl} were ALREADY sent & written to disk; "
-                        f"this stub is display-only to save tokens — do NOT re-read or doubt this write unless tool result reported an error]"
+                        f"[compacted from history: ORCHESTRATOR COMPACTED — Full content ({len(c_body)} chars, "
+                        f"{c_body.count(chr(10)) + 1} lines) for {path_lbl} was ALREADY sent & written to disk intact; "
+                        f"omitted from history to save tokens. Do NOT re-read to verify unless the tool result reported an error. "
+                        f"NEVER copy, echo, or imitate this placeholder text in write_file/patch_file tool calls.]"
                     )
                     compact_args = json.dumps({"path": path_lbl, "content": receipt}, ensure_ascii=False)
                     chars_stripped += max(0, len(raw_args) - len(compact_args))
@@ -464,8 +465,9 @@ class ProjectOrchestrator:
                     if len(body) <= 1200:
                         return match.group(0)
                     rep = (
-                        f'<file path="{fpath}">[compacted from history: actual {len(body)} chars, '
-                        f'{body.count(chr(10)) + 1} lines were ALREADY written to disk; display-only stub]</file>'
+                        f'<file path="{fpath}">[compacted from history: ORCHESTRATOR COMPACTED — Full content '
+                        f'({len(body)} chars, {body.count(chr(10)) + 1} lines) was ALREADY sent & written to disk intact; '
+                        f'omitted to save tokens. Do NOT re-read to verify. NEVER copy, echo, or imitate this placeholder text.]</file>'
                     )
                     chars_stripped += max(0, len(match.group(0)) - len(rep))
                     return rep
@@ -544,20 +546,37 @@ class ProjectOrchestrator:
             level="warning",
         )
 
+    ANTI_THRASHING_EXEMPT_PREFIXES: Tuple[str, ...] = (".lapo-command/",)
+
+    @classmethod
+    def _is_substantive_path(cls, raw_p: str) -> bool:
+        p = (raw_p or "").strip().replace("\\", "/")
+        while p.startswith("./"):
+            p = p[2:]
+        if not p:
+            return False
+        return not any(p == pref.rstrip("/") or p.startswith(pref) for pref in cls.ANTI_THRASHING_EXEMPT_PREFIXES)
+
     def _record_edit_and_check_thrashing(
         self,
         file_edit_streak: Dict[str, int],
         paths: List[str],
     ) -> Optional[str]:
         """Detect repetitive edit/rewrite loops on the same file without passing checks."""
+        raw_limit = getattr(self.config, "max_same_file_edits", 4)
+        if raw_limit is None or int(raw_limit) <= 0:
+            return None
+        threshold = int(raw_limit)
         flagged: List[Tuple[str, int]] = []
         for raw_p in paths:
             p = (raw_p or "").strip().replace("\\", "/")
-            if not p:
+            while p.startswith("./"):
+                p = p[2:]
+            if not self._is_substantive_path(p):
                 continue
             count = file_edit_streak.get(p, 0) + 1
             file_edit_streak[p] = count
-            if count >= 4 and count % 2 == 0:
+            if count >= threshold and (count - threshold) % 2 == 0:
                 flagged.append((p, count))
 
         if not flagged:
@@ -577,7 +596,58 @@ class ProjectOrchestrator:
             "locked prior-phase contract prevents progress."
         )
 
-# ------------------------------------------------------------------
+    def _update_read_probe_stall(
+        self,
+        *,
+        read_probe_streak: int,
+        checks_passed_idle: bool,
+        substantive_edit: bool,
+        ran_checks: bool,
+        checks_passed: bool,
+        tool_names: List[str],
+    ) -> Tuple[int, bool, Optional[str]]:
+        """Soft nudge when the model stalls in consecutive read/search/probe turns without editing or closing."""
+        if substantive_edit:
+            return 0, False, None
+        if ran_checks:
+            return 0, bool(checks_passed), None
+
+        raw_limit = getattr(self.config, "max_read_probe_streak", 6)
+        if raw_limit is None or int(raw_limit) <= 0:
+            return read_probe_streak, checks_passed_idle, None
+
+        if not tool_names or "complete_phase" in tool_names:
+            return read_probe_streak, checks_passed_idle, None
+
+        new_streak = read_probe_streak + 1
+        base_limit = int(raw_limit)
+        effective_limit = min(3, base_limit) if checks_passed_idle else base_limit
+
+        if new_streak >= effective_limit and (new_streak - effective_limit) % 2 == 0:
+            mode_label = "post-verification" if checks_passed_idle else "read/probe"
+            self.events.emit(
+                EventType.LOG,
+                f"[READ/PROBE STALL GUARD] {new_streak} consecutive {mode_label} turns without substantive edits.",
+                level="warning",
+            )
+            if checks_passed_idle:
+                nudge = (
+                    f"[ORCHESTRATOR READ/PROBE STALL GUARD] Verification checks (`run_checks`) ALREADY PASSED "
+                    f"and you have spent {new_streak} consecutive turns only reading/probing without substantive edits. "
+                    "STOP doing redundant verification reads and call `complete_phase` now "
+                    "(unless a concrete remaining deliverable still needs to be written)."
+                )
+            else:
+                nudge = (
+                    f"[ORCHESTRATOR READ/PROBE STALL GUARD] You have spent {new_streak} consecutive turns "
+                    "only reading, searching, or running probes without any substantive workspace edit or `run_checks`. "
+                    "STOP exploring in circles: apply the concrete edit now, run `run_checks`, or call `complete_phase` / report a clear blocker."
+                )
+            return new_streak, checks_passed_idle, nudge
+
+        return new_streak, checks_passed_idle, None
+
+    # ------------------------------------------------------------------
     # Main Autonomous Execution Entrypoint
     # ------------------------------------------------------------------
     def run(
@@ -697,6 +767,8 @@ class ProjectOrchestrator:
             consecutive_json_errors = 0
             consecutive_watchdog_hits = 0
             file_edit_streak: Dict[str, int] = {}
+            read_probe_streak = 0
+            checks_passed_idle = False
             turns = 0
 
             while not self._stop_event.is_set() and not self._project_finished and turns < max_turns:
@@ -782,6 +854,8 @@ class ProjectOrchestrator:
                     compaction_prev_tokens = 0
                     consecutive_json_errors = 0
                     file_edit_streak.clear()
+                    read_probe_streak = 0
+                    checks_passed_idle = False
                     self.context_manager.reset_tracking()
 
                     fresh_tok, fresh_exact = self.context_manager.count_messages_tokens(
@@ -859,10 +933,14 @@ class ProjectOrchestrator:
                     turn_edited_paths: List[str] = list(inline_written) + [
                         e.get("path", "") for e in inline_errors if e.get("path")
                     ]
+                    turn_tool_names: List[str] = []
+                    ran_checks_this_turn = False
+                    substantive_delete_this_turn = False
                     checks_passed_this_turn = False
                     for tc in native_tool_calls:
                         fn_name = (tc.get("function") or {}).get("name") or ""
                         raw_args = (tc.get("function") or {}).get("arguments") or "{}"
+                        turn_tool_names.append(fn_name)
 
                         if fn_name in (
                             "write_file",
@@ -887,7 +965,12 @@ class ProjectOrchestrator:
                                 p_arg = str(fn_args.get("path") or "").strip()
                                 if p_arg:
                                     turn_edited_paths.append(p_arg)
+                            elif fn_name == "delete_file" and isinstance(fn_args, dict):
+                                p_arg = str(fn_args.get("path") or "").strip()
+                                if self._is_substantive_path(p_arg):
+                                    substantive_delete_this_turn = True
                             elif fn_name == "run_checks":
+                                ran_checks_this_turn = True
                                 try:
                                     chk_obj = json.loads(tool_output)
                                     if isinstance(chk_obj, dict) and chk_obj.get("status") in ("passed", "auto_verified"):
@@ -930,6 +1013,8 @@ class ProjectOrchestrator:
 
                     if self._phase_transitioned_this_turn:
                         file_edit_streak.clear()
+                        read_probe_streak = 0
+                        checks_passed_idle = False
                         self._messages = self._build_fresh_phase_messages()
                         continue
 
@@ -937,8 +1022,19 @@ class ProjectOrchestrator:
                         file_edit_streak.clear()
 
                     thrash_warning = self._record_edit_and_check_thrashing(file_edit_streak, turn_edited_paths)
+                    substantive_edit_this_turn = substantive_delete_this_turn or any(
+                        self._is_substantive_path(p) for p in turn_edited_paths
+                    )
+                    read_probe_streak, checks_passed_idle, stall_warning = self._update_read_probe_stall(
+                        read_probe_streak=read_probe_streak,
+                        checks_passed_idle=checks_passed_idle,
+                        substantive_edit=substantive_edit_this_turn,
+                        ran_checks=ran_checks_this_turn,
+                        checks_passed=checks_passed_this_turn,
+                        tool_names=turn_tool_names,
+                    )
 
-                    if inline_written or inline_errors or thrash_warning:
+                    if inline_written or inline_errors or thrash_warning or stall_warning:
                         feedback_lines = []
                         if inline_written:
                             feedback_lines.append(f"[AUTO-WRITER] Wrote inline files: {inline_written}")
@@ -946,6 +1042,8 @@ class ProjectOrchestrator:
                             feedback_lines.append(f"[AUTO-WRITER ERRORS] {json.dumps(inline_errors, ensure_ascii=False)}")
                         if thrash_warning:
                             feedback_lines.append(thrash_warning)
+                        if stall_warning:
+                            feedback_lines.append(stall_warning)
                         self._messages.append({"role": "user", "content": "\n".join(feedback_lines)})
 
                 elif text_tool_calls:
@@ -954,9 +1052,13 @@ class ProjectOrchestrator:
                     turn_edited_paths = list(inline_written) + [
                         e.get("path", "") for e in inline_errors if e.get("path")
                     ]
+                    turn_tool_names = []
+                    ran_checks_this_turn = False
+                    substantive_delete_this_turn = False
                     checks_passed_this_turn = False
                     results_summary: List[str] = []
                     for tc in text_tool_calls:
+                        turn_tool_names.append(tc.name)
                         if tc.name in (
                             "write_file",
                             "patch_file",
@@ -976,7 +1078,12 @@ class ProjectOrchestrator:
                             p_arg = str(tc.arguments.get("path") or "").strip()
                             if p_arg:
                                 turn_edited_paths.append(p_arg)
+                        elif tc.name == "delete_file" and isinstance(tc.arguments, dict):
+                            p_arg = str(tc.arguments.get("path") or "").strip()
+                            if self._is_substantive_path(p_arg):
+                                substantive_delete_this_turn = True
                         elif tc.name == "run_checks":
+                            ran_checks_this_turn = True
                             try:
                                 chk_obj = json.loads(out)
                                 if isinstance(chk_obj, dict) and chk_obj.get("status") in ("passed", "auto_verified"):
@@ -991,6 +1098,8 @@ class ProjectOrchestrator:
                         break
                     if self._phase_transitioned_this_turn:
                         file_edit_streak.clear()
+                        read_probe_streak = 0
+                        checks_passed_idle = False
                         self._messages = self._build_fresh_phase_messages()
                         continue
 
@@ -1000,6 +1109,19 @@ class ProjectOrchestrator:
                     thrash_warning = self._record_edit_and_check_thrashing(file_edit_streak, turn_edited_paths)
                     if thrash_warning:
                         results_summary.append(thrash_warning)
+                    substantive_edit_this_turn = substantive_delete_this_turn or any(
+                        self._is_substantive_path(p) for p in turn_edited_paths
+                    )
+                    read_probe_streak, checks_passed_idle, stall_warning = self._update_read_probe_stall(
+                        read_probe_streak=read_probe_streak,
+                        checks_passed_idle=checks_passed_idle,
+                        substantive_edit=substantive_edit_this_turn,
+                        ran_checks=ran_checks_this_turn,
+                        checks_passed=checks_passed_this_turn,
+                        tool_names=turn_tool_names,
+                    )
+                    if stall_warning:
+                        results_summary.append(stall_warning)
 
                     self._messages.append({"role": "user", "content": "\n\n".join(results_summary)})
 
@@ -1021,8 +1143,12 @@ class ProjectOrchestrator:
                                 active_phase.verification_commands,
                                 modified_files=active_phase.created_or_modified_files,
                             )
+                            if any(self._is_substantive_path(p) for p in inline_written):
+                                read_probe_streak = 0
+                                checks_passed_idle = False
                             if suite.status in ("passed", "auto_verified"):
                                 inline_checks_passed = True
+                                checks_passed_idle = True
                                 file_edit_streak.clear()
                             parts.append(
                                 f"[AUTO-CHECKS Phase {active_phase.id}] status={suite.status}\n"

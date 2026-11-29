@@ -1,6 +1,6 @@
 """Local AI Project Orchestrator (LAPO)."""
 
 __app_name__ = "Local AI Project Orchestrator (LAPO)"
-__version__ = "1.1.1"
+__version__ = "1.2.0"
 
 __all__ = ["__app_name__", "__version__"]

@@ -5,6 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
+import time
+import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -28,11 +31,43 @@ def sha256_file(path: Path) -> str:
     return hasher.hexdigest()
 
 
-def atomic_write_text(path: Path, text: str) -> None:
+_TRANSIENT_WINERRORS = {5, 32}
+
+
+def _is_transient_replace_error(err: OSError) -> bool:
+    if isinstance(err, PermissionError):
+        return True
+    return getattr(err, "winerror", None) in _TRANSIENT_WINERRORS
+
+
+def atomic_write_text(
+    path: Path,
+    text: str,
+    *,
+    max_retries: int = 6,
+    retry_delay_s: float = 0.05,
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
-    tmp_path.write_text(text, encoding="utf-8")
-    os.replace(tmp_path, path)
+    unique_tag = f"{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}"
+    tmp_path = path.parent / f"{path.name}.{unique_tag}.tmp"
+    try:
+        tmp_path.write_text(text, encoding="utf-8")
+        attempts = max(1, int(max_retries))
+        for attempt in range(attempts):
+            try:
+                os.replace(tmp_path, path)
+                return
+            except OSError as err:
+                if attempt + 1 >= attempts or not _is_transient_replace_error(err):
+                    raise
+                time.sleep(retry_delay_s * (attempt + 1))
+    except Exception:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def atomic_write_json(path: Path, data: Any) -> None:

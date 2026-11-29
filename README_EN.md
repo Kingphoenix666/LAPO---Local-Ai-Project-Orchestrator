@@ -302,6 +302,10 @@ python -m unittest discover -s tests -v
 
 ---
 
+## What's New in v1.2.0 (Strata 0.2.23 & HotRod Sync)
+- **Strata `0.2.23` Compatibility & Split Versions:** Records `component_versions` (`app`, `control`, `engine`), preserves custom model discovery, and separates `ENGINE_FAULT` from `ENGINE_TERMINATED` and OOM.
+- **Telemetry & Budget Guards:** Separates delta counters from gauges, tracks expert-tier/cache/hardware snapshots, blocks compaction stub writes and empty/inline `<file>` blocks, retries transient Windows `os.replace` locks, and adds budget caps (`max_turns`, `max_elapsed_seconds`, `max_errors`, `max_same_file_edits`).
+
 ## What's New in v1.1.0 (HotRod & Strata 0.1.67)
 - **Strata Engine `0.1.67` Native Telemetry & Lifecycle Guard:** Auto-detects engine version and `cache_max_tokens` via `/v1/status`, captures `/metrics` deltas (`prompt_tokens_read` vs `prompt_tokens_reused`, `DFlash2`/`MTP` acceptance rate), and handles `ENGINE_TERMINATED` cleanly.
 - **Cache-Safe Append-Only History Hygiene:** Strips reasoning blocks and compacts large file writes into one-line receipts once per turn without mutating earlier turns—preserving Strata `0.1.67` Conversation Cache prefix hits.

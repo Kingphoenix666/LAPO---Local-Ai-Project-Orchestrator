@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from lapo.config import RuntimeConfig
 from lapo.core.phase_manager import PhaseManager
@@ -86,6 +88,50 @@ class TestRecoveryAndLedger(unittest.TestCase):
         self.assertTrue(md_path.is_file())
         self.assertEqual(report_obj["tokens"]["output_write_tokens_excluding_reasoning"], 200)
         self.assertIn("No Double-Counting", md_text)
+
+    def test_atomic_write_retries_transient_winerror_and_cleans_tmp(self) -> None:
+        from lapo.models import atomic_write_text
+
+        target = self.ws / "state.json"
+        real_replace = os.replace
+        calls = {"n": 0}
+
+        def flaky_replace(src, dst):
+            calls["n"] += 1
+            if calls["n"] <= 2:
+                raise PermissionError(13, "Access is denied")
+            return real_replace(src, dst)
+
+        with mock.patch("lapo.models.os.replace", side_effect=flaky_replace), mock.patch("lapo.models.time.sleep"):
+            atomic_write_text(target, '{"ok": true}', max_retries=5, retry_delay_s=0.01)
+
+        self.assertEqual(calls["n"], 3)
+        self.assertEqual(target.read_text(encoding="utf-8"), '{"ok": true}')
+
+        # Permanent failure cleans up temp files
+        with mock.patch("lapo.models.os.replace", side_effect=PermissionError(13, "Locked")), mock.patch(
+            "lapo.models.time.sleep"
+        ):
+            with self.assertRaises(PermissionError):
+                atomic_write_text(target, '{"ok": false}', max_retries=2, retry_delay_s=0.01)
+
+        leftover_tmps = list(self.ws.glob("*.tmp"))
+        self.assertEqual(leftover_tmps, [])
+
+    def test_usage_ledger_save_is_non_fatal_on_permission_error(self) -> None:
+        from lapo.events import EventBus
+
+        bus = EventBus()
+        captured = []
+        bus.subscribe(lambda ev: captured.append(ev))
+        ledger = UsageLedger(self.cfg, event_bus=bus)
+
+        with mock.patch("lapo.core.usage_ledger.atomic_write_json", side_effect=PermissionError(13, "WinError 5")):
+            ok = ledger.save()
+
+        self.assertFalse(ok)
+        self.assertEqual(ledger.save_warning_count, 1)
+        self.assertTrue(any("USAGE LEDGER WARNING" in ev.message for ev in captured))
 
 
 if __name__ == "__main__":

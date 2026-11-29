@@ -144,5 +144,87 @@ class TestV111GuardsAndTools(unittest.TestCase):
         self.assertIn("ALREADY sent & written to disk", args_str)
 
 
+    def test_compaction_stub_guard_blocks_write_patch_and_inline(self) -> None:
+        stub = (
+            "[compacted from history: actual 16240 chars, 236 lines for docs/report.md "
+            "were ALREADY sent & written to disk; this stub is display-only to save tokens]"
+        )
+        res_write = json.loads(self.tools.execute("write_file", {"path": "docs/report.md", "content": stub}))
+        self.assertIn("COMPACTION_STUB_BLOCKED", res_write.get("error", ""))
+        self.assertFalse((self.ws / "docs/report.md").exists())
+
+        # Create real file, then attempt patching stub into it
+        ok = json.loads(self.tools.execute("write_file", {"path": "docs/report.md", "content": "header\nbody\n"}))
+        self.assertEqual(ok["status"], "ok")
+        res_patch = json.loads(
+            self.tools.execute(
+                "patch_file",
+                {"path": "docs/report.md", "target_snippet": "body", "replacement_snippet": stub},
+            )
+        )
+        self.assertIn("COMPACTION_STUB_BLOCKED", res_patch.get("error", ""))
+        self.assertEqual((self.ws / "docs/report.md").read_text(encoding="utf-8"), "header\nbody\n")
+
+        # Inline block with stub must also be rejected
+        written, errors = self.tools.extract_and_write_inline_files(f'<file path="docs/report.md">\n{stub}\n</file>')
+        self.assertEqual(written, [])
+        self.assertEqual(len(errors), 1)
+        self.assertIn("COMPACTION_STUB_BLOCKED", errors[0]["error"])
+
+        # Legitimate source code mentioning the marker inside a string literal must still be allowed
+        legit_code = 'MARKER = "[compacted from history:"\nprint(MARKER)\n'
+        ok_code = json.loads(self.tools.execute("write_file", {"path": "src/check.py", "content": legit_code}))
+        self.assertEqual(ok_code["status"], "ok")
+
+    def test_inline_file_parser_ignores_empty_prose_and_placeholders(self) -> None:
+        text = (
+            'Mentioned `<file path="docs/a.md">real text</file>` inline, '
+            'plus empty <file path="docs/empty.md"></file>, '
+            'whitespace <file path="docs/ws.md">   \n  </file>, '
+            'placeholder <file path="docs/p.md">...code...</file>, '
+            'and real block:\n'
+            '<file allow_shrink="true" path="docs/real.md">\n# Real\n</file>'
+        )
+        blocks = extract_inline_file_blocks(text)
+        self.assertEqual(len(blocks), 1)
+        self.assertEqual(blocks[0].path, "docs/real.md")
+        self.assertTrue(blocks[0].allow_shrink)
+        self.assertIn("# Real", blocks[0].content)
+
+    def test_anti_thrashing_exempts_lapo_command_dir(self) -> None:
+        orch = ProjectOrchestrator(self.cfg)
+        streak = {}
+        for _ in range(10):
+            self.assertIsNone(
+                orch._record_edit_and_check_thrashing(
+                    streak,
+                    [".lapo-command/request.json", "./.lapo-command/request.json", ".lapo-command\\request.json"],
+                )
+            )
+        self.assertEqual(streak, {})
+
+    def test_read_skill_edge_cases_and_ts_declare_symbols(self) -> None:
+        empty = self.skills / "empty.md"
+        empty.write_text("", encoding="utf-8")
+        self.assertEqual(self.tools.execute("read_skill", {"path": "empty.md"}), "")
+
+        ref = self.skills / "short.md"
+        ref.write_text("line1\nline2\n", encoding="utf-8")
+        bad_range = json.loads(self.tools.execute("read_skill", {"path": "short.md", "start_line": 5, "end_line": 2}))
+        self.assertIn("Invalid line range", bad_range.get("error", ""))
+        past_eof = self.tools.execute("read_skill", {"path": "short.md", "start_line": 10})
+        self.assertIn("END OF FILE", past_eof)
+
+        (self.ws / "src").mkdir(exist_ok=True)
+        (self.ws / "src/types.d.ts").write_text(
+            "export declare function initBridge(): void;\nexport interface DevicePort { id: string; }\n",
+            encoding="utf-8",
+        )
+        ast_map = build_workspace_ast_map(self.ws)
+        syms = ast_map["src/types.d.ts"]["symbols"]
+        self.assertTrue(any("export function initBridge" in s for s in syms))
+        self.assertTrue(any("export interface DevicePort" in s for s in syms))
+
+
 if __name__ == "__main__":
     unittest.main()

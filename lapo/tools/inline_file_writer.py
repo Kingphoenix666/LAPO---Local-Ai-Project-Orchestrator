@@ -47,9 +47,22 @@ _TEXT_TOOL_CALL_PATTERN = re.compile(
 )
 
 
+_INLINE_PLACEHOLDER_BODIES = {
+    "...",
+    "...code...",
+    "...full code...",
+    "...content...",
+}
+
+
+def _is_inline_code_reference(text: str, start: int, end: int) -> bool:
+    return start > 0 and end < len(text) and text[start - 1] == "`" and text[end] == "`"
+
+
 def extract_inline_file_blocks(text: str) -> List[ExtractedFileBlock]:
     """
     Extract inline file blocks without double-matching code fences nested inside `<file>` tags.
+    Ignores empty/zero-byte blocks, self-closing tags, placeholder snippets, and inline-code prose mentions.
     """
     if not text:
         return []
@@ -59,11 +72,18 @@ def extract_inline_file_blocks(text: str) -> List[ExtractedFileBlock]:
 
     for match in _XML_FILE_PATTERN.finditer(text):
         attr_str = match.group(1)
+        if attr_str.rstrip().endswith("/"):
+            continue
+        if _is_inline_code_reference(text, match.start(), match.end()):
+            continue
         path_match = _ATTR_PATH_RE.search(attr_str)
         if not path_match:
             continue
         rel_path = path_match.group(1).strip()
         body = match.group(2)
+        body_stripped = body.strip()
+        if not body_stripped or body_stripped.lower() in _INLINE_PLACEHOLDER_BODIES:
+            continue
         allow_shrink = bool(_ATTR_SHRINK_RE.search(attr_str))
         if rel_path:
             blocks.append(
@@ -85,6 +105,8 @@ def extract_inline_file_blocks(text: str) -> List[ExtractedFileBlock]:
         header_attrs = match.group(1)
         rel_path = match.group(2).strip()
         body = match.group(3)
+        if not body.strip():
+            continue
         allow_shrink = bool(_ATTR_SHRINK_RE.search(header_attrs))
         if rel_path:
             blocks.append(

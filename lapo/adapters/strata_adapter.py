@@ -126,6 +126,7 @@ class _InlineThinkSplitter:
 ENGINE_STARTING = "ENGINE_STARTING"
 ENGINE_READY = "ENGINE_READY"
 ENGINE_REQUEST_FAILED = "ENGINE_REQUEST_FAILED"
+ENGINE_FAULT = "ENGINE_FAULT"
 ENGINE_RESTARTING = "ENGINE_RESTARTING"
 ENGINE_TERMINATED = "ENGINE_TERMINATED"
 
@@ -137,6 +138,25 @@ _TERMINATED_MARKERS = (
     "crashed 3 times",
     "crash limit",
     "permanently stopped",
+)
+
+_FAULT_MARKERS = (
+    "engine fault",
+    "access violation",
+    "0xc0000005",
+    "segfault",
+    "segmentation fault",
+    "engine crashed",
+    "cuda error",
+    "illegal memory access",
+)
+
+_OOM_MARKERS = (
+    "out of memory",
+    "oom",
+    "insufficient ram",
+    "insufficient memory",
+    "cuda out of memory",
 )
 
 
@@ -154,6 +174,7 @@ class ServerInspection:
     error: Optional[str] = None
     engine_version: Optional[str] = None
     engine_state: str = ENGINE_READY
+    component_versions: Dict[str, Optional[str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -340,6 +361,45 @@ class StrataAdapter:
                     pass
         return None
 
+    @staticmethod
+    def _is_custom_model_obj(obj: Dict[str, Any]) -> bool:
+        if not isinstance(obj, dict):
+            return False
+        if obj.get("custom") is True or obj.get("is_custom") is True:
+            return True
+        if obj.get("model_path") or obj.get("local_path") or obj.get("gguf_path"):
+            return True
+        owned = str(obj.get("owned_by") or "").lower()
+        return owned in ("local", "custom", "user")
+
+    def _query_strata_cli_versions(self) -> Dict[str, Optional[str]]:
+        versions: Dict[str, Optional[str]] = {"app": None, "control": None}
+        strata_bin = _resolve_cli_binary("strata")
+        if not strata_bin:
+            return versions
+        try:
+            proc = subprocess.run(
+                [strata_bin, "--version"],
+                shell=False,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=6,
+                encoding="utf-8",
+                errors="replace",
+            )
+            out = (proc.stdout or proc.stderr or "").strip()
+            if proc.returncode == 0 and out:
+                m_app = re.search(r"strata\s+([0-9]+\.[0-9]+\.[0-9A-Za-z._-]+)", out, re.IGNORECASE)
+                if m_app:
+                    versions["app"] = m_app.group(1)
+                m_ctrl = re.search(r"(?:build|control)\s+([0-9]+\.[0-9]+\.[0-9A-Za-z._-]+)", out, re.IGNORECASE)
+                if m_ctrl:
+                    versions["control"] = m_ctrl.group(1)
+        except Exception:
+            pass
+        return versions
+
     def discover_models(self) -> Tuple[List[ModelInfo], Optional[str]]:
         installed_map = self._query_strata_cli_installed_models()
         api_ok, api_map, api_err = self._query_api_models()
@@ -350,16 +410,24 @@ class StrataAdapter:
         for mid, mdata in api_map.items():
             seen.add(mid)
             ctx = self._extract_context_from_model_obj(mdata)
+            is_custom = self._is_custom_model_obj(mdata)
             if mid in installed_map:
                 avail = ModelAvailability.ACTIVE
                 source = "strata+api"
                 merged_details = {**installed_map[mid], **mdata}
                 if ctx is None:
                     ctx = self._extract_context_from_model_obj(installed_map[mid])
+                is_custom = is_custom or self._is_custom_model_obj(installed_map[mid])
             else:
-                avail = ModelAvailability.API_ONLY
-                source = "api"
-                merged_details = mdata
+                status_val = ""
+                if isinstance(mdata.get("status"), dict):
+                    status_val = str(mdata["status"].get("value") or "").lower()
+                avail = ModelAvailability.ACTIVE if (is_custom and status_val == "loaded") else ModelAvailability.API_ONLY
+                source = "custom_api" if is_custom else "api"
+                merged_details = dict(mdata)
+
+            if is_custom:
+                merged_details["is_custom"] = True
 
             results.append(
                 ModelInfo(
@@ -446,6 +514,14 @@ class StrataAdapter:
                         if isinstance(raw_c, int) and raw_c >= 2048:
                             detected_ctx = raw_c
                             break
+                        if isinstance(raw_c, dict):
+                            for sub_key in ("native", "max_positions", "max_context"):
+                                sub_c = raw_c.get(sub_key)
+                                if isinstance(sub_c, int) and sub_c >= 2048:
+                                    detected_ctx = sub_c
+                                    break
+                            if detected_ctx is not None:
+                                break
                 break
 
         api_ok, api_map, api_err = self._query_api_models()
@@ -461,9 +537,26 @@ class StrataAdapter:
 
         _, tok_exact = self.count_tokens("hello")
 
+        cli_versions = self._query_strata_cli_versions()
+        component_versions: Dict[str, Optional[str]] = {
+            "app": cli_versions.get("app"),
+            "control": cli_versions.get("control"),
+            "engine": engine_version,
+        }
+        if isinstance(status_obj, dict) and status_obj.get("service"):
+            component_versions["service"] = str(status_obj.get("service"))
+
         engine_state, state_detail = self._classify_engine_state(status_obj, reachable=reachable)
-        if engine_state == ENGINE_TERMINATED and state_detail:
+        if engine_state in (ENGINE_TERMINATED, ENGINE_FAULT) and state_detail:
             metadata["engine_state_detail"] = state_detail
+
+        unreachable_hint = (
+            f"Cannot reach {self.config.api_base_url} ({api_err}). "
+            "Verify the active server URL/port (Strata may bind a custom or fallback port instead of 47831)."
+            if not reachable
+            else None
+        )
+        final_err = state_detail if engine_state == ENGINE_TERMINATED else (None if reachable else unreachable_hint)
 
         return ServerInspection(
             reachable=reachable,
@@ -471,32 +564,37 @@ class StrataAdapter:
             active_model_ids=active_ids,
             supports_tokenize=tok_exact,
             server_metadata=metadata,
-            error=state_detail if engine_state == ENGINE_TERMINATED else (None if reachable else (api_err or f"Cannot reach {self.config.api_base_url}")),
+            error=final_err,
             engine_version=engine_version,
             engine_state=engine_state,
+            component_versions=component_versions,
         )
 
     @staticmethod
     def _classify_engine_state(status: Optional[Dict[str, Any]], reachable: bool) -> Tuple[str, Optional[str]]:
         if not isinstance(status, dict):
             return (ENGINE_READY, None) if reachable else (ENGINE_REQUEST_FAILED, "Server unreachable")
+        err_text = str(status.get("error") or status.get("engine_error") or "").strip()
         blob_parts = [
             str(status.get("state") or ""),
             str(status.get("status") or ""),
             str(status.get("activity") or ""),
-            str(status.get("error") or ""),
-            str(status.get("engine_error") or ""),
+            err_text,
             str(status.get("service") or ""),
         ]
         blob = " ".join(blob_parts).lower()
         if any(m in blob for m in _TERMINATED_MARKERS) or status.get("terminated") is True:
-            return ENGINE_TERMINATED, (str(status.get("error") or status.get("engine_error") or "Engine terminated after repeated crashes."))
+            return ENGINE_TERMINATED, (err_text or "Engine terminated after repeated crashes.")
         if "restarting" in blob:
-            return ENGINE_RESTARTING, "Engine restarting"
+            return ENGINE_RESTARTING, (err_text or "Engine restarting")
+        if any(m in blob for m in _FAULT_MARKERS):
+            return ENGINE_FAULT, (err_text or "Engine fault detected (not automatically classified as OOM).")
+        if any(m in blob for m in _OOM_MARKERS):
+            return ENGINE_FAULT, f"Memory exhaustion reported by engine: {err_text}"
         if "starting" in blob or "loading" in blob:
             return ENGINE_STARTING, "Engine starting/loading model"
-        if status.get("loaded") is False and (status.get("error") or status.get("engine_error")):
-            return ENGINE_TERMINATED, str(status.get("error") or status.get("engine_error"))
+        if status.get("loaded") is False and err_text:
+            return ENGINE_FAULT, err_text
         return ENGINE_READY, None
 
     def probe_engine_state(self) -> Tuple[str, Optional[str]]:

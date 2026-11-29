@@ -2,6 +2,16 @@
 
 All notable changes to **Local AI Project Orchestrator (LAPO)** are documented in this file.
 
+## [1.2.0] - 2026-11-28
+### Added
+- **Strata `0.2.23` Compatibility & Split Component Versions (`strata_adapter.py`, `usage_ledger.py`):** Added `component_versions` (`app`, `control`, `engine`, `service`) while keeping `engine_version` for backward compatibility, improved custom model (`--model-path`) discovery, and added actionable port/endpoint guidance when unreachable.
+- **Granular Telemetry & Budget Controls (`usage_ledger.py`, `config.py`, `cli.py`):** Separated delta counters from gauge/ratio metrics, recorded `expert_tier_activity`, `conversation_cache`, and `system_resource_usage` snapshots, aligned HotRod profile presets with tested hardware/engine flags, and added `max_turns`, `max_elapsed_seconds`, `max_errors`, and `max_same_file_edits` budget fields/flags.
+
+### Fixed
+- **Compaction Stub & Inline `<file>` Safeguards (`workspace_tools.py`, `inline_file_writer.py`, `orchestrator.py`):** Blocked writing `[compacted from history:` placeholder text to disk, ignored empty/inline-code/placeholder `<file>` blocks, and exempted `.lapo-command/` from anti-thrashing edit streaks.
+- **Windows File-Replacement Retries & Non-Fatal Ledger Save (`models.py`, `usage_ledger.py`):** Added unique temp filenames and retry backoff on transient Windows lock errors (`WinError 5` / `WinError 32`), and made `usage.json` write failures non-fatal.
+- **Engine Fault Separation (`strata_adapter.py`):** Distinguished `ENGINE_FAULT` (including access violations and non-OOM faults) from `ENGINE_TERMINATED` and OOM conditions.
+
 ## [1.1.0] - 2026-11-25
 ### Added
 - **Strata Engine 0.1.67 Native Integration & Telemetry (`strata_adapter.py`, `usage_ledger.py`, `orchestrator.py`):**

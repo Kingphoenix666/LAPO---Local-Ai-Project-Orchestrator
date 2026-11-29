@@ -156,6 +156,10 @@ lapo run --workspace ./my_workspace --url [http://127.0.0.1:47831/v1](http://127
 
 ---
 
+## ۵.۴ تازه‌های نسخه <bdi>v1.2.0 (همگام‌سازی Strata 0.2.23 و HotRod)</bdi>
+- **سازگاری با <bdi>Strata 0.2.23</bdi> و تفکیک نسخه اجزا:** ثبت تفکیک‌شده نسخه‌های <bdi>app</bdi>، <bdi>control</bdi> و <bdi>engine</bdi>، حفظ کشف مدل‌های سفارشی و تفکیک <bdi>ENGINE_FAULT</bdi> از <bdi>ENGINE_TERMINATED</bdi> و خطای واقعی <bdi>OOM</bdi>.
+- **تله‌متری دقیق، گاردهای امنیتی و سقف بودجه:** تفکیک شمارنده‌های دلتا از نسبت‌ها/Gaugeها، ثبت وضعیت <bdi>Expert Tier</bdi> و کش و سخت‌افزار، مسدودسازی نوشتن متن <bdi>Compaction Stub</bdi>، اصلاح پارسر <bdi>`<file>`</bdi> و استثنای <bdi>`.lapo-command/`</bdi>، تلاش مجدد روی قفل موقت ویندوزی (<bdi>WinError 5 / 32</bdi>) و غیربحرانی کردن ذخیره <bdi>usage.json</bdi>.
+
 ## ۵.۵ تازه‌های نسخه <bdi>v1.1.0 (HotRod & Strata 0.1.67)</bdi>
 - **یکپارچگی بومی با موتور <bdi>Strata 0.1.67</bdi>:** شناسایی خودکار نسخه موتور و سقف کانتکست از <bdi>`/v1/status`</bdi>، ثبت دلتای تله‌متری <bdi>`/metrics`</bdi> (تفکیک <bdi>`prompt_tokens_read`</bdi> از <bdi>`prompt_tokens_reused`</bdi> و نرخ پذیرش درفترهای <bdi>DFlash2 / MTP</bdi>) در گزارش نهایی، و مدیریت وضعیت توقف نهایی <bdi>`ENGINE_TERMINATED`</bdi>.
 - **پاک‌سازی <bdi>Append-Only</bdi> تاریخچه (سازگار با <bdi>Conversation Cache</bdi>):** حذف بلوک تفکر و تبدیل بدنه حجیم <bdi>`write_file`</bdi> و بلاک‌های <bdi>`<file>`</bdi> به رسید یک‌خطی صرفاً یک‌بار هنگام ثبت نوبت، بدون تغییر پیام‌های قبلی تا نرخ بازیافت کش <bdi>0.1.67</bdi> حفظ شود.

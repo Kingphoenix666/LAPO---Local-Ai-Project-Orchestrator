@@ -176,6 +176,18 @@ def _load_config_from_args(args: argparse.Namespace) -> Tuple[RuntimeConfig, Opt
         file_data["inject_ast_map_on_compaction"] = False
     if getattr(args, "no_strata_telemetry", False):
         file_data["strata_telemetry_enabled"] = False
+    if getattr(args, "max_turns", None) is not None:
+        file_data["max_turns"] = args.max_turns
+    if getattr(args, "max_elapsed_seconds", None) is not None:
+        file_data["max_elapsed_seconds"] = args.max_elapsed_seconds
+    if getattr(args, "max_errors", None) is not None:
+        file_data["max_errors"] = args.max_errors
+    if getattr(args, "max_same_file_edits", None) is not None:
+        file_data["max_same_file_edits"] = args.max_same_file_edits
+    if getattr(args, "max_read_probe_streak", None) is not None:
+        file_data["max_read_probe_streak"] = args.max_read_probe_streak
+    if getattr(args, "no_auto_restore_locked_on_terminal", False):
+        file_data["auto_restore_locked_on_terminal"] = False
 
     cfg = RuntimeConfig.from_dict(file_data)
     return cfg, phases
@@ -209,10 +221,14 @@ def cmd_profiles(args: argparse.Namespace) -> int:
     for key, prof in STRATA_HOTROD_PROFILES.items():
         flags = " ".join(prof.get("strata_flags") or [])
         print(f"  - {key}: {prof['label']}")
+        verified = "yes" if prof.get("verified_on_hardware") else "no"
         print(
             f"      context={prof['context_setting']} | max_gen={prof['max_gen_tokens']} | "
-            f"watchdog_chars={prof['thought_watchdog_max_chars']} | engine={prof.get('recommended_engine', '0.1.67')}"
+            f"watchdog_chars={prof['thought_watchdog_max_chars']} | "
+            f"engine={prof.get('recommended_engine', 'n/a')} | verified_hw={verified}"
         )
+        if prof.get("budget_caution"):
+            print(f"      caution: {prof['budget_caution']}")
         if flags:
             print(f"      strata: {flags}")
     return 0
@@ -348,7 +364,11 @@ def cmd_run_or_resume(args: argparse.Namespace, is_resume: bool) -> int:
                 else:
                     return 0
 
-    outcome = orch.run(raw_phases=None if is_resume else phases, resume=is_resume)
+    outcome = orch.run(
+        raw_phases=None if is_resume else phases,
+        resume=is_resume,
+        max_turns=cfg.max_turns,
+    )
     print(f"\nFinal JSON Report: {outcome['report_json_path']}")
     print(f"Final Markdown Report: {outcome['report_md_path']}")
     return 0 if outcome.get("finished") else 2
@@ -396,6 +416,24 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--context", help="Context ceiling: auto, 32K, 128K, 256K, 512K, 1M, or integer")
         p.add_argument("--compaction-pct", type=float, help="Compaction threshold ratio (e.g. 0.75)")
         p.add_argument("--max-gen-tokens", type=int, help="Max generation tokens per turn")
+        p.add_argument("--max-turns", type=int, help="Maximum orchestrator turns budget")
+        p.add_argument("--max-elapsed-seconds", type=float, help="Maximum wall-clock runtime budget in seconds")
+        p.add_argument("--max-errors", type=int, help="Maximum error budget before stopping")
+        p.add_argument(
+            "--max-same-file-edits",
+            type=int,
+            help="Repeated edits on the same file before Anti-Thrashing Guard triggers (0 disables; default: 4)",
+        )
+        p.add_argument(
+            "--max-read-probe-streak",
+            type=int,
+            help="Consecutive read/probe-only turns before soft stall nudge triggers (0 disables; default: 6)",
+        )
+        p.add_argument(
+            "--no-auto-restore-locked-on-terminal",
+            action="store_true",
+            help="Warn only (do not auto-restore) if a run_terminal command modifies locked files",
+        )
         p.add_argument(
             "--profile",
             choices=sorted(STRATA_HOTROD_PROFILES.keys()),
