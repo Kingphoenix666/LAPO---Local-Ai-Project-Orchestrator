@@ -202,4 +202,14 @@ python -m unittest discover -s tests -v
 | **خطای اجرای گرافیکی در سرور لینوکس بدون مانیتور** | از دستورات خط فرمان (`./run_linux.sh run --config ...`) استفاده کنید؛ محیط گرافیکی نیازمند <bdi>DISPLAY</bdi> و بسته‌ی `python3-tk` است. |
 | **عدم تایید خودکار <bdi>Unload</bdi>** | برخی سرورهای سازگار با <bdi>OpenAI</bdi> اندپوینت <bdi>Unload</bdi> ندارند. برنامه هرگز پیام موفقیت جعلی نشان نمی‌دهد؛ در این حالت مدل را مستقیماً از پنل سرور خود <bdi>Unload</bdi> کنید. |
 
+
+---
+
+## تازه‌های نسخه <bdi>v1.2.0</bdi>
+
+* **جستجوی تک‌فایل در <bdi>search_text</bdi>:** پشتیبانی مستقیم از جستجو روی یک فایل مشخص علاوه بر پوشه‌ها.
+* **استاب‌های شفاف <bdi>Compaction</bdi> و ضد تقلید:** جلوگیری از بازخوانی تکراری یا تقلید متن استاب در <bdi>write_file</bdi> و <bdi>patch_file</bdi>.
+* **کنترل <bdi>max_same_file_edits</bdi> و گارد <bdi>Read/Probe Stall</bdi>:** اتصال <bdi>--max-same-file-edits</bdi> (با قابلیت غیرفعال‌سازی از طریق <bdi>0</bdi> یا <bdi>null</bdi>) و افزودن <bdi>--max-read-probe-streak</bdi> برای شکستن درجا زدن‌های متوالی.
+* **محافظت از فایل‌های قفل‌شده در <bdi>run_terminal</bdi> و لاگ کامل خروجی:** بررسی و بازگردانی خودکار فایل‌های قفل‌شده پس از اجرای دستور، ذخیره لاگ کامل خروجی‌های بریده‌شده و اجرای <bdi>PowerShell</bdi> با <bdi>UTF-8</bdi>.
+
 </div>

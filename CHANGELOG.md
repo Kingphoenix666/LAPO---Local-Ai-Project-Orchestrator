@@ -2,6 +2,17 @@
 
 All notable changes to **Local AI Project Orchestrator (LAPO)** are documented in this file.
 
+## [1.2.0] - 2026-11-29
+### Added
+- **Wired `max_same_file_edits` & Read/Probe Stall Guard (`config.py`, `orchestrator.py`, `cli.py`):** Connected `max_same_file_edits` (including `0`/`None` to disable) to the Anti-Thrashing Guard with `--max-same-file-edits`, and added `max_read_probe_streak` (default `6`, tightened to `3` post-verification) with `--max-read-probe-streak` to break consecutive read/probe loops.
+- **Terminal Locked-File Guard, Full Truncated Output Logs & UTF-8 PowerShell (`workspace_tools.py`, `verification_manager.py`, `cli.py`):** Added pre/post `run_terminal` SHA-256 verification and automatic byte-for-byte restore for locked files (`--no-auto-restore-locked-on-terminal`), persisted full stdout/stderr to `.orchestrator/logs/terminal_*.log` with `full_output_path` and read-only `read_file` access when truncated, and enforced UTF-8 I/O plus accurate exit status propagation in PowerShell/pwsh subprocesses.
+- **Automated v1.2.0 Test Suite (`tests/test_v120_improvements.py`):** Added 7 targeted tests bringing the suite to **60 passed**.
+### Fixed
+- **Single-File `search_text` (`workspace_tools.py`):** Fixed `search_text` when `path` points to a single file instead of a directory.
+- **Explicit Anti-Mimicry Compaction Stub (`orchestrator.py`, `workspace_tools.py`, `phase_manager.py`):** Clarified `[compacted from history: ORCHESTRATOR COMPACTED ...]` stubs with explicit no-re-read and anti-imitation instructions, and blocked stub text from being written back via `write_file`/`patch_file`.
+### Verified Long-Horizon Run (Windows 11 · i5-13600K · RTX 4070 12GB · `qwen3.8-flash-next-gyro-gyro-m`)
+- **Multi-Phase `Version3` Execution (512K context):** Completed across **2,439** model requests, **2,788** tool calls, **0** context compactions, **0** retries, **0** thought watchdog triggers, and **6,886,050** history chars compacted over **5,202.37 min** (`2026-11-25` to `2026-11-29`).
+
 ## [1.2.0] - 2026-11-28
 ### Added
 - **Strata `0.2.23` Compatibility & Split Component Versions (`strata_adapter.py`, `usage_ledger.py`):** Added `component_versions` (`app`, `control`, `engine`, `service`) while keeping `engine_version` for backward compatibility, improved custom model (`--model-path`) discovery, and added actionable port/endpoint guidance when unreachable.

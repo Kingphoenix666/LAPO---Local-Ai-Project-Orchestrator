@@ -318,3 +318,10 @@ python -m unittest discover -s tests -v
 | **LAPO v1.1.0 Live Check (`gyro_m_256k_native`)** | `0.1.67` | 2 phases · `exit 0` (23 reqs, 0 err, 19.9K chars compacted) | **88.83%** | **83.4%** (`DFlash2`) | **0** | **100% OK** |
 | **Baseline Reference (`Gyro-M 512K`, `mini_kv`)** | `0.1.64` | 3 phases · `exit 0` (110 reqs, 156 min) | **98.83%** | **84.43%** (`DFlash2`) | **0** | **199 / 199 OK** |
 | **Ablation Study (`Coder IQ1_M 64K`, `mini_kv`)** | `0.1.66` | 2 phases · `exit 0` (86 reqs, 133.6 min) | **85.28%** | **75.19%** (`MTP`) | 6 | **108 / 108 OK** |
+
+## v1.2.0 Release Highlights
+
+- **Single-file `search_text` (`workspace_tools.py`):** Supports searching individual files directly as well as directories.
+- **Anti-mimicry compaction stubs (`orchestrator.py`, `workspace_tools.py`, `phase_manager.py`):** Explicit no-re-read and do-not-imitate notices plus write/patch blocking for compaction placeholders.
+- **Loop & stall guards (`config.py`, `orchestrator.py`, `cli.py`):** Wired `max_same_file_edits` (`--max-same-file-edits`, `0`/`None` to disable) and added Read/Probe Stall Guard (`--max-read-probe-streak`).
+- **`run_terminal` hardening (`verification_manager.py`, `workspace_tools.py`, `cli.py`):** Verifies and auto-restores locked files after terminal commands (`--no-auto-restore-locked-on-terminal`), saves full output logs when truncated, and sets UTF-8 encoding for PowerShell.

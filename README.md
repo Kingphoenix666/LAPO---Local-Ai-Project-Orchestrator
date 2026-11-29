@@ -8,7 +8,7 @@
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-2ea043?style=flat-square)](#quick-start)
 [![Interfaces](https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-d29922?style=flat-square)](#quick-start)
-[![Tests](https://img.shields.io/badge/Automated%20Tests-53%20Passed-238636?style=flat-square)](tests/)
+[![Tests](https://img.shields.io/badge/Automated%20Tests-60%20Passed-238636?style=flat-square)](tests/)
 
 <br>
 
@@ -85,6 +85,13 @@ Both the **Desktop GUI (`Tkinter`/`ttk`)** and the **Headless Terminal CLI (`lap
 | **LAPO v1.1.0 Live Check (`gyro_m_256k_native`)** | `0.1.67` | 2 phases · `exit 0` (23 reqs, 0 err, 19.9K chars compacted) | **88.83%** | **83.4%** (`DFlash2`) | **0** | **100% OK** |
 | **Baseline Reference (`Gyro-M 512K`, `mini_kv`)** | `0.1.64` | 3 phases · `exit 0` (110 reqs, 156 min) | **98.83%** | **84.43%** (`DFlash2`) | **0** | **199 / 199 OK** |
 | **Ablation Study (`Coder IQ1_M 64K`, `mini_kv`)** | `0.1.66` | 2 phases · `exit 0` (86 reqs, 133.6 min) | **85.28%** | **75.19%** (`MTP`) | 6 | **108 / 108 OK** |
+## What's New in v1.2.0
+
+- **Single-file `search_text` & explicit anti-mimicry compaction stubs** so models do not waste turns re-reading or echoing compacted file stubs.
+- **Wired `max_same_file_edits` (`--max-same-file-edits`) & Read/Probe Stall Guard (`--max-read-probe-streak`)** to break edit loops and consecutive read/probe stalls.
+- **Locked-file protection after `run_terminal`**, automatic full-output log saving (`.orchestrator/logs/terminal_*.log`) on truncated runs, and UTF-8 PowerShell execution.
+- **60/60 automated tests passing** (`python -m pytest -q`).
+
 ## Quick Start
 
 ### Windows
