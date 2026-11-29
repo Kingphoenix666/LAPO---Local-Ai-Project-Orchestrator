@@ -205,11 +205,14 @@ python -m unittest discover -s tests -v
 
 ---
 
-## تازه‌های نسخه <bdi>v1.2.0</bdi>
+## تازه‌های نسخه <bdi>v1.2.0</bdi> (<bdi>Strata</bdi>، <bdi>HotRod</bdi> و گاردهای اجرایی)
 
-* **جستجوی تک‌فایل در <bdi>search_text</bdi>:** پشتیبانی مستقیم از جستجو روی یک فایل مشخص علاوه بر پوشه‌ها.
-* **استاب‌های شفاف <bdi>Compaction</bdi> و ضد تقلید:** جلوگیری از بازخوانی تکراری یا تقلید متن استاب در <bdi>write_file</bdi> و <bdi>patch_file</bdi>.
-* **کنترل <bdi>max_same_file_edits</bdi> و گارد <bdi>Read/Probe Stall</bdi>:** اتصال <bdi>--max-same-file-edits</bdi> (با قابلیت غیرفعال‌سازی از طریق <bdi>0</bdi> یا <bdi>null</bdi>) و افزودن <bdi>--max-read-probe-streak</bdi> برای شکستن درجا زدن‌های متوالی.
-* **محافظت از فایل‌های قفل‌شده در <bdi>run_terminal</bdi> و لاگ کامل خروجی:** بررسی و بازگردانی خودکار فایل‌های قفل‌شده پس از اجرای دستور، ذخیره لاگ کامل خروجی‌های بریده‌شده و اجرای <bdi>PowerShell</bdi> با <bdi>UTF-8</bdi>.
+نسخه <bdi>1.2.0</bdi> یک جهش چندبخشی شامل به‌روزرسانی‌های <bdi>Strata</bdi>، پروفایل‌ها و کنترل‌های <bdi>HotRod</bdi>، تله‌متری دقیق‌تر و گاردهای محافظتی در حین اجراست:
+
+* **همگام‌سازی با <bdi>Strata</bdi> و تله‌متری تفکیکی:** پشتیبانی از <bdi>component_versions</bdi> (`app`, `control`, `engine`, `service`) در کنار <bdi>engine_version</bdi>، بهبود کشف مدل‌های سفارشی (`--model-path`) و راهنمای خطای اتصال، تفکیک شمارنده‌های دلتا از معیارهای لحظه‌ای/نسبتی و ثبت داده‌های <bdi>expert_tier_activity</bdi>، <bdi>conversation_cache</bdi> و <bdi>system_resource_usage</bdi>.
+* **پروفایل‌ها و کنترل‌های <bdi>HotRod</bdi> به همراه محدودیت بودجه و گاردهای درجا زدن:** هم‌راستاسازی پروفایل‌های <bdi>HotRod</bdi> با تنظیمات تست‌شده سخت‌افزار/موتور، افزودن سقف‌های <bdi>--max-turns</bdi>، <bdi>--max-elapsed-seconds</bdi> و <bdi>--max-errors</bdi>، اتصال واقعی <bdi>max_same_file_edits</bdi> (`--max-same-file-edits` با قابلیت غیرفعال‌سازی از طریق `0` یا `None`) و افزودن <bdi>Read/Probe Stall Guard</bdi> (`--max-read-probe-streak`، پیش‌فرض `6` و پس از قبولی <bdi>run_checks</bdi> برابر `3`) برای شکستن چرخه‌های خواندن/پروب بدون ویرایش.
+* **محافظت از فایل‌های قفل‌شده در <bdi>run_terminal</bdi>، لاگ کامل خروجی و <bdi>UTF-8</bdi> در <bdi>PowerShell</bdi>:** بررسی هش فایل‌های قفل‌شده قبل و بعد از <bdi>run_terminal</bdi> و بازگردانی خودکار بایت‌به‌بایت (`--no-auto-restore-locked-on-terminal`)، ذخیره خروجی کاملِ بریده‌شده در `.orchestrator/logs/terminal_*.log` همراه با <bdi>full_output_path</bdi> و امکان مطالعه فقط‌خواندنی با <bdi>read_file</bdi>، و تنظیم <bdi>UTF-8</bdi> و کد خروج دقیق در اجرای <bdi>PowerShell</bdi>/<bdi>pwsh</bdi>.
+* **جستجوی تک‌فایل در <bdi>search_text</bdi> و استاب ضدتقلید:** رفع مشکل <bdi>search_text</bdi> روی فایل تکی و شفاف‌سازی متن استاب <bdi>Compaction</bdi> همراه با مسدودسازی نوشتن یا پچ کردن متن استاب به‌جای محتوای واقعی.
+* **پوشش تست و پایداری در اجراهای طولانی:** قبولی کامل **۶۰ از ۶۰** تست (`python -m pytest -q`) و راستی‌آزمایی در اجرای چندفازه طولانی شامل اجرای ۵٬۲۰۲.۳۷ دقیقه‌ای <bdi>Version3</bdi> (`2,439` درخواست و `2,788` فراخوانی ابزار با `0` کامپکشن و `0` خطای تکراری).
 
 </div>

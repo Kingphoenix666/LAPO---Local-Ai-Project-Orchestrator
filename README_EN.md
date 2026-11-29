@@ -302,10 +302,6 @@ python -m unittest discover -s tests -v
 
 ---
 
-## What's New in v1.2.0 (Strata 0.2.23 & HotRod Sync)
-- **Strata `0.2.23` Compatibility & Split Versions:** Records `component_versions` (`app`, `control`, `engine`), preserves custom model discovery, and separates `ENGINE_FAULT` from `ENGINE_TERMINATED` and OOM.
-- **Telemetry & Budget Guards:** Separates delta counters from gauges, tracks expert-tier/cache/hardware snapshots, blocks compaction stub writes and empty/inline `<file>` blocks, retries transient Windows `os.replace` locks, and adds budget caps (`max_turns`, `max_elapsed_seconds`, `max_errors`, `max_same_file_edits`).
-
 ## What's New in v1.1.0 (HotRod & Strata 0.1.67)
 - **Strata Engine `0.1.67` Native Telemetry & Lifecycle Guard:** Auto-detects engine version and `cache_max_tokens` via `/v1/status`, captures `/metrics` deltas (`prompt_tokens_read` vs `prompt_tokens_reused`, `DFlash2`/`MTP` acceptance rate), and handles `ENGINE_TERMINATED` cleanly.
 - **Cache-Safe Append-Only History Hygiene:** Strips reasoning blocks and compacts large file writes into one-line receipts once per turn without mutating earlier turns—preserving Strata `0.1.67` Conversation Cache prefix hits.
@@ -319,9 +315,10 @@ python -m unittest discover -s tests -v
 | **Baseline Reference (`Gyro-M 512K`, `mini_kv`)** | `0.1.64` | 3 phases · `exit 0` (110 reqs, 156 min) | **98.83%** | **84.43%** (`DFlash2`) | **0** | **199 / 199 OK** |
 | **Ablation Study (`Coder IQ1_M 64K`, `mini_kv`)** | `0.1.66` | 2 phases · `exit 0` (86 reqs, 133.6 min) | **85.28%** | **75.19%** (`MTP`) | 6 | **108 / 108 OK** |
 
-## v1.2.0 Release Highlights
+## v1.2.0 Release Highlights (Strata, HotRod & Runtime Guards)
 
-- **Single-file `search_text` (`workspace_tools.py`):** Supports searching individual files directly as well as directories.
-- **Anti-mimicry compaction stubs (`orchestrator.py`, `workspace_tools.py`, `phase_manager.py`):** Explicit no-re-read and do-not-imitate notices plus write/patch blocking for compaction placeholders.
-- **Loop & stall guards (`config.py`, `orchestrator.py`, `cli.py`):** Wired `max_same_file_edits` (`--max-same-file-edits`, `0`/`None` to disable) and added Read/Probe Stall Guard (`--max-read-probe-streak`).
-- **`run_terminal` hardening (`verification_manager.py`, `workspace_tools.py`, `cli.py`):** Verifies and auto-restores locked files after terminal commands (`--no-auto-restore-locked-on-terminal`), saves full output logs when truncated, and sets UTF-8 encoding for PowerShell.
+- **Strata Integration & Telemetry (`strata_adapter.py`, `usage_ledger.py`):** Supports split `component_versions` (`app`, `control`, `engine`, `service`) alongside `engine_version`, improves custom `--model-path` discovery and connection diagnostics, separates delta counters from gauges/ratios, and records `expert_tier_activity`, `conversation_cache`, and `system_resource_usage`.
+- **HotRod Profiles, Budget Caps & Loop/Stall Guards (`config.py`, `cli.py`, `orchestrator.py`):** Keeps HotRod profile presets aligned with tested hardware/engine flags, adds `--max-turns`, `--max-elapsed-seconds`, and `--max-errors` budget caps, wires `max_same_file_edits` (`--max-same-file-edits`; `0` or `None` to disable), and adds Read/Probe Stall Guard (`--max-read-probe-streak`, default `6`, tightened to `3` post-verification).
+- **`run_terminal` Lock Guard, Truncated Output Logs & PowerShell UTF-8 (`verification_manager.py`, `workspace_tools.py`, `cli.py`):** Verifies and auto-restores locked files after terminal commands (`--no-auto-restore-locked-on-terminal`), writes full truncated stdout/stderr to `.orchestrator/logs/terminal_*.log` with `full_output_path` and read-only `read_file` support, and enforces UTF-8 I/O plus exit-code accuracy for PowerShell/pwsh.
+- **Single-File `search_text` & Anti-Mimicry Compaction Stubs (`workspace_tools.py`, `orchestrator.py`, `phase_manager.py`):** Enables `search_text` on single files, adds explicit no-re-read and do-not-imitate notices to compaction stubs, and blocks stub strings in `write_file`/`patch_file`.
+- **Verified Test Suite & Long-Horizon Stability (`tests/test_v120_improvements.py`):** All **60/60** automated tests pass (`python -m pytest -q`), validated across multi-phase runs including a **5,202.37-minute** (`2,439` requests, `2,788` tool calls, `0` compactions/retries) `Version3` run.

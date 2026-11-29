@@ -69,28 +69,15 @@ Both the **Desktop GUI (`Tkinter`/`ttk`)** and the **Headless Terminal CLI (`lap
 
 ---
 
-## What's New in v1.2.0 (Strata 0.2.23 & HotRod Sync)
-- **Strata `0.2.23` Compatibility & Split Versions:** Records `component_versions` (`app`, `control`, `engine`), preserves custom model discovery, and separates `ENGINE_FAULT` from `ENGINE_TERMINATED` and OOM.
-- **Telemetry & Budget Guards:** Separates delta counters from gauges, tracks expert-tier/cache/hardware snapshots, blocks compaction stub writes and empty/inline `<file>` blocks, retries transient Windows `os.replace` locks, and adds budget caps (`max_turns`, `max_elapsed_seconds`, `max_errors`, `max_same_file_edits`).
+## What's New in v1.2.0 (Major Strata, HotRod & Runtime Guard Release)
 
-## What's New in v1.1.0 (HotRod & Strata 0.1.67)
-- **Strata Engine `0.1.67` Native Telemetry & Lifecycle Guard:** Auto-detects engine version and `cache_max_tokens` via `/v1/status`, captures `/metrics` deltas (`prompt_tokens_read` vs `prompt_tokens_reused`, `DFlash2`/`MTP` acceptance rate), and handles `ENGINE_TERMINATED` cleanly.
-- **Cache-Safe Append-Only History Hygiene:** Strips reasoning blocks and compacts large file writes into one-line receipts once per turn without mutating earlier turns—preserving Strata `0.1.67` Conversation Cache prefix hits.
-- **Live Thought Watchdog + Anti-Drafting Policy:** Interrupts runaway reasoning streams that emit no output/tool calls and redirects the model cleanly.
-- **Bounded Compaction JSON + Python AST Symbol Map:** Caps continuation JSON size (`4,000` chars default) and attaches a compact `python_ast_map` after context resets to prevent redundant full-file re-reads.
-- **Lock-Aware `delete_file` Tool & HotRod Profiles:** Safe scratch-file cleanup with automatic backup, plus ready-to-use `--profile` presets (`gyro_m_256k_native`, `gyro_m_512k`, `coder_iq1_m_128k`, `coder_iq1_m_64k`) in both CLI (`lapo profiles`) and Desktop GUI.
-### Verified Strata Engine Benchmarks (RTX 4070 12GB · Windows 11)
-| Run / Profile | Engine | Phases & Outcome | Prompt Reuse | Draft Accept | Compactions | Unit Tests |
-| :--- | :--- | :--- | :---: | :---: | :---: | :---: |
-| **LAPO v1.1.0 Live Check (`gyro_m_256k_native`)** | `0.1.67` | 2 phases · `exit 0` (23 reqs, 0 err, 19.9K chars compacted) | **88.83%** | **83.4%** (`DFlash2`) | **0** | **100% OK** |
-| **Baseline Reference (`Gyro-M 512K`, `mini_kv`)** | `0.1.64` | 3 phases · `exit 0` (110 reqs, 156 min) | **98.83%** | **84.43%** (`DFlash2`) | **0** | **199 / 199 OK** |
-| **Ablation Study (`Coder IQ1_M 64K`, `mini_kv`)** | `0.1.66` | 2 phases · `exit 0` (86 reqs, 133.6 min) | **85.28%** | **75.19%** (`MTP`) | 6 | **108 / 108 OK** |
-## What's New in v1.2.0
+LAPO `1.2.0` unifies **Strata** integration updates, **HotRod** profile/budget/telemetry controls, and field-tested runtime guards:
 
-- **Single-file `search_text` & explicit anti-mimicry compaction stubs** so models do not waste turns re-reading or echoing compacted file stubs.
-- **Wired `max_same_file_edits` (`--max-same-file-edits`) & Read/Probe Stall Guard (`--max-read-probe-streak`)** to break edit loops and consecutive read/probe stalls.
-- **Locked-file protection after `run_terminal`**, automatic full-output log saving (`.orchestrator/logs/terminal_*.log`) on truncated runs, and UTF-8 PowerShell execution.
-- **60/60 automated tests passing** (`python -m pytest -q`).
+- **Strata Compatibility & Telemetry (`strata_adapter.py`, `usage_ledger.py`):** Added split `component_versions` (`app`, `control`, `engine`, `service`) while keeping `engine_version`, improved custom `--model-path` discovery and unreachable-port guidance, separated delta counters from gauge/ratio metrics, and recorded `expert_tier_activity`, `conversation_cache`, and `system_resource_usage` snapshots.
+- **HotRod Profiles & Budget/Loop/Stall Controls (`config.py`, `cli.py`, `orchestrator.py`):** Aligned HotRod profile presets with tested hardware/engine flags, added `--max-turns`, `--max-elapsed-seconds`, and `--max-errors` budget caps, wired `max_same_file_edits` (`--max-same-file-edits`; `0` or `None` disables), and added Read/Probe Stall Guard (`--max-read-probe-streak`, default `6`, tightened to `3` post-verification).
+- **Hardened `run_terminal`, Truncated Output Logs & UTF-8 PowerShell (`verification_manager.py`, `workspace_tools.py`, `cli.py`):** Verifies locked files before/after `run_terminal` and auto-restores altered locked files byte-for-byte (`--no-auto-restore-locked-on-terminal`), saves full truncated output to `.orchestrator/logs/terminal_*.log` with `full_output_path` and read-only `read_file` support, and enforces UTF-8 I/O plus accurate exit status in PowerShell/pwsh.
+- **Single-File `search_text` & Anti-Mimicry Compaction Stubs (`workspace_tools.py`, `orchestrator.py`, `phase_manager.py`):** Supports searching individual files directly, clarifies compaction stubs with explicit no-re-read and anti-imitation rules, and blocks stub strings in `write_file`/`patch_file`.
+- **Verified Test Suite & Long-Horizon Stability (`tests/test_v120_improvements.py`):** All **60/60** automated tests pass (`python -m pytest -q`), verified across multi-phase runs including a **5,202.37-minute** (`2,439` requests, `2,788` tool calls, `0` compactions/retries) `Version3` run.
 
 ## Quick Start
 
