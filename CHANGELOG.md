@@ -4,25 +4,18 @@ All notable changes to **Local AI Project Orchestrator (LAPO)** are documented i
 
 ## [1.2.0] - 2026-11-29
 ### Added
-- **Wired `max_same_file_edits` & Read/Probe Stall Guard (`config.py`, `orchestrator.py`, `cli.py`):** Connected `max_same_file_edits` (including `0`/`None` to disable) to the Anti-Thrashing Guard with `--max-same-file-edits`, and added `max_read_probe_streak` (default `6`, tightened to `3` post-verification) with `--max-read-probe-streak` to break consecutive read/probe loops.
-- **Terminal Locked-File Guard, Full Truncated Output Logs & UTF-8 PowerShell (`workspace_tools.py`, `verification_manager.py`, `cli.py`):** Added pre/post `run_terminal` SHA-256 verification and automatic byte-for-byte restore for locked files (`--no-auto-restore-locked-on-terminal`), persisted full stdout/stderr to `.orchestrator/logs/terminal_*.log` with `full_output_path` and read-only `read_file` access when truncated, and enforced UTF-8 I/O plus accurate exit status propagation in PowerShell/pwsh subprocesses.
-- **Automated v1.2.0 Test Suite (`tests/test_v120_improvements.py`):** Added 7 targeted tests bringing the suite to **60 passed**.
+- **Strata `0.2.23` Compatibility & Split Component Versions (`strata_adapter.py`, `usage_ledger.py`):** Added `component_versions` (`app`, `control`, `engine`, `service`) while keeping `engine_version` for backward compatibility, improved custom local model (`--model-path`) discovery, and added actionable port/endpoint guidance when unreachable.
+- **Granular Telemetry & HotRod Profile Alignment (`usage_ledger.py`, `config.py`, `cli.py`):** Separated delta counters from gauge/ratio metrics, recorded `expert_tier_activity`, `conversation_cache`, and `system_resource_usage` snapshots, and aligned HotRod profile presets with tested hardware/engine flags.
+- **Execution Budget Caps, `max_same_file_edits` & Read/Probe Stall Guard (`config.py`, `orchestrator.py`, `cli.py`):** Added `--max-turns`, `--max-elapsed-seconds`, and `--max-errors` budget limits; wired `max_same_file_edits` (`--max-same-file-edits`; `0`/`None` disables) into the Anti-Thrashing Guard; and added Read/Probe Stall Guard (`--max-read-probe-streak`, default `6`, tightened to `3` after passing `run_checks`).
+- **Terminal Locked-File Guard, Full Truncated Output Logs & UTF-8 PowerShell (`verification_manager.py`, `workspace_tools.py`, `cli.py`):** Added pre/post `run_terminal` SHA-256 verification and automatic byte-for-byte restore for locked files (`--no-auto-restore-locked-on-terminal`), persisted full truncated stdout/stderr to `.orchestrator/logs/terminal_*.log` with `full_output_path` and read-only `read_file` access, and enforced UTF-8 I/O plus accurate exit-status propagation in PowerShell/`pwsh`.
+- **Automated v1.2.0 Test Suite (`tests/test_v120_improvements.py`):** Added 7 targeted tests bringing the automated suite to **60 passed**.
 ### Fixed
-- **Single-File `search_text` (`workspace_tools.py`):** Fixed `search_text` when `path` points to a single file instead of a directory.
-- **Explicit Anti-Mimicry Compaction Stub (`orchestrator.py`, `workspace_tools.py`, `phase_manager.py`):** Clarified `[compacted from history: ORCHESTRATOR COMPACTED ...]` stubs with explicit no-re-read and anti-imitation instructions, and blocked stub text from being written back via `write_file`/`patch_file`.
+- **Single-File `search_text` (`workspace_tools.py`):** Fixed `search_text` when `path` targets a single file instead of a directory.
+- **Anti-Mimicry Compaction Stubs & Inline `<file>` Safeguards (`orchestrator.py`, `workspace_tools.py`, `inline_file_writer.py`, `phase_manager.py`):** Added explicit no-re-read and anti-imitation wording to `[compacted from history: ORCHESTRATOR COMPACTED ...]` stubs, blocked stub text from being written or patched to disk, ignored empty/inline-code/placeholder `<file>` blocks, and exempted `.lapo-command/` from anti-thrashing streaks.
+- **Windows File-Replacement Retries & Non-Fatal Ledger Save (`models.py`, `usage_ledger.py`):** Added unique temp filenames and retry backoff on transient Windows `os.replace` locks (`WinError 5` / `WinError 32`), and made `usage.json` save failures non-fatal.
+- **Engine Fault Separation (`strata_adapter.py`):** Distinguished `ENGINE_FAULT` (including access violations and non-OOM crashes) from `ENGINE_TERMINATED` and OOM conditions.
 ### Verified Long-Horizon Run (Windows 11 · i5-13600K · RTX 4070 12GB · `qwen3.8-flash-next-gyro-gyro-m`)
-- **Multi-Phase `Version3` Execution (512K context):** Completed across **2,439** model requests, **2,788** tool calls, **0** context compactions, **0** retries, **0** thought watchdog triggers, and **6,886,050** history chars compacted over **5,202.37 min** (`2026-11-25` to `2026-11-29`).
-
-## [1.2.0] - 2026-11-28
-### Added
-- **Strata `0.2.23` Compatibility & Split Component Versions (`strata_adapter.py`, `usage_ledger.py`):** Added `component_versions` (`app`, `control`, `engine`, `service`) while keeping `engine_version` for backward compatibility, improved custom model (`--model-path`) discovery, and added actionable port/endpoint guidance when unreachable.
-- **Granular Telemetry & Budget Controls (`usage_ledger.py`, `config.py`, `cli.py`):** Separated delta counters from gauge/ratio metrics, recorded `expert_tier_activity`, `conversation_cache`, and `system_resource_usage` snapshots, aligned HotRod profile presets with tested hardware/engine flags, and added `max_turns`, `max_elapsed_seconds`, `max_errors`, and `max_same_file_edits` budget fields/flags.
-
-### Fixed
-- **Compaction Stub & Inline `<file>` Safeguards (`workspace_tools.py`, `inline_file_writer.py`, `orchestrator.py`):** Blocked writing `[compacted from history:` placeholder text to disk, ignored empty/inline-code/placeholder `<file>` blocks, and exempted `.lapo-command/` from anti-thrashing edit streaks.
-- **Windows File-Replacement Retries & Non-Fatal Ledger Save (`models.py`, `usage_ledger.py`):** Added unique temp filenames and retry backoff on transient Windows lock errors (`WinError 5` / `WinError 32`), and made `usage.json` write failures non-fatal.
-- **Engine Fault Separation (`strata_adapter.py`):** Distinguished `ENGINE_FAULT` (including access violations and non-OOM faults) from `ENGINE_TERMINATED` and OOM conditions.
-
+- **Multi-Phase `Version3` Execution (512K context):** Completed **5,202.37 min (~86.7 hours)** across **2,439** model requests, **2,788** tool calls, **6,886,050** history chars compacted, **0** context compactions, **0** retries, and **0** thought watchdog triggers (`2026-11-25` to `2026-11-29`).
 ## [1.1.0] - 2026-11-25
 ### Added
 - **Strata Engine 0.1.67 Native Integration & Telemetry (`strata_adapter.py`, `usage_ledger.py`, `orchestrator.py`):**

@@ -70,16 +70,22 @@ Both the **Desktop GUI (`Tkinter`/`ttk`)** and the **Headless Terminal CLI (`lap
 
 ---
 
-## What's New in v1.2.0 (Major Strata, HotRod & Runtime Guard Release)
-
-LAPO `1.2.0` unifies **Strata** integration updates, **HotRod** profile/budget/telemetry controls, and field-tested runtime guards:
-
-- **Strata Compatibility & Telemetry (`strata_adapter.py`, `usage_ledger.py`):** Added split `component_versions` (`app`, `control`, `engine`, `service`) while keeping `engine_version`, improved custom `--model-path` discovery and unreachable-port guidance, separated delta counters from gauge/ratio metrics, and recorded `expert_tier_activity`, `conversation_cache`, and `system_resource_usage` snapshots.
-- **HotRod Profiles & Budget/Loop/Stall Controls (`config.py`, `cli.py`, `orchestrator.py`):** Aligned HotRod profile presets with tested hardware/engine flags, added `--max-turns`, `--max-elapsed-seconds`, and `--max-errors` budget caps, wired `max_same_file_edits` (`--max-same-file-edits`; `0` or `None` disables), and added Read/Probe Stall Guard (`--max-read-probe-streak`, default `6`, tightened to `3` post-verification).
-- **Hardened `run_terminal`, Truncated Output Logs & UTF-8 PowerShell (`verification_manager.py`, `workspace_tools.py`, `cli.py`):** Verifies locked files before/after `run_terminal` and auto-restores altered locked files byte-for-byte (`--no-auto-restore-locked-on-terminal`), saves full truncated output to `.orchestrator/logs/terminal_*.log` with `full_output_path` and read-only `read_file` support, and enforces UTF-8 I/O plus accurate exit status in PowerShell/pwsh.
-- **Single-File `search_text` & Anti-Mimicry Compaction Stubs (`workspace_tools.py`, `orchestrator.py`, `phase_manager.py`):** Supports searching individual files directly, clarifies compaction stubs with explicit no-re-read and anti-imitation rules, and blocks stub strings in `write_file`/`patch_file`.
-- **Verified Test Suite & Long-Horizon Stability (`tests/test_v120_improvements.py`):** All **60/60** automated tests pass (`python -m pytest -q`), verified across multi-phase runs including a **5,202.37-minute** (`2,439` requests, `2,788` tool calls, `0` compactions/retries) `Version3` run.
-
+## What's New in v1.2.0
+LAPO `1.2.0` is a major milestone uniting **Strata `0.2.23`** compatibility, **HotRod** profile & telemetry upgrades, execution budget/stall guards, and field-hardened terminal & Windows reliability.
+### Core Upgrades
+- **Strata `0.2.23` & Engine Fault Separation:** Captures split `component_versions` (`app`, `control`, `engine`, `service`) alongside `engine_version`, improves custom `--model-path` discovery and unreachable-endpoint guidance, and cleanly distinguishes `ENGINE_FAULT` from `ENGINE_TERMINATED` and OOM.
+- **HotRod Profiles & Granular Telemetry:** Aligns HotRod presets (`gyro_m_256k_native`, `gyro_m_512k`, `coder_iq1_m_128k`, `coder_iq1_m_64k`) with verified hardware/engine flags, separates delta counters from gauge/ratio metrics, and records `expert_tier_activity`, `conversation_cache`, and `system_resource_usage` snapshots.
+- **Budget Caps, Anti-Thrashing & Read/Probe Stall Guard:** Enforces `--max-turns`, `--max-elapsed-seconds`, and `--max-errors`; wires `--max-same-file-edits` (`0`/`None` to disable) while exempting `.lapo-command/`; and adds `--max-read-probe-streak` (default `6`, tightened to `3` post-verification) to stop endless read/probe loops.
+- **Hardened `run_terminal` & UTF-8 PowerShell:** Verifies locked files via SHA-256 before/after shell commands with automatic byte-for-byte restore (`--no-auto-restore-locked-on-terminal`), persists full truncated outputs to `.orchestrator/logs/terminal_*.log` (readable via `read_file`), and enforces UTF-8 I/O + accurate exit codes in PowerShell/`pwsh`.
+- **Tool, Compaction & Windows Reliability:** Fixes single-file `search_text`, upgrades compaction stubs with anti-mimicry wording and disk write/patch blocking, ignores empty/inline-code `<file>` blocks, adds retry backoff for Windows `WinError 5/32` file locks, and makes `usage.json` saves non-fatal.
+### New CLI Controls in v1.2.0
+| Flag | Purpose |
+| :--- | :--- |
+| `--max-turns` / `--max-elapsed-seconds` / `--max-errors` | Hard execution budget caps for unattended runs |
+| `--max-same-file-edits` | Caps consecutive edits to the same file (`0` disables) |
+| `--max-read-probe-streak` | Breaks consecutive read/list/search stalls without edits |
+| `--no-auto-restore-locked-on-terminal` | Disables automatic byte-for-byte locked-file restore after `run_terminal` |
+> **Verified Long-Horizon Stability:** **60/60** automated tests passing (`python -m pytest -q`), validated on a multi-phase `Version3` 512K run (**86.7 hours** / `5,202.37 min`, **2,439** requests, **2,788** tool calls, **6.88M** history chars compacted, **0** compactions, **0** retries).
 ## Quick Start
 
 ### Windows
@@ -106,8 +112,10 @@ python lapo_app.py run --workspace ./my_workspace --url [http://127.0.0.1:47831/
 python lapo_app.py request --workspace ./my_workspace --phase 2 --prompt "Add boundary validation"
 ```
 
-### Run Automated Test Suite
+### Run Automated Test Suite (60 Tests)
 ```bash
+python -m pytest -q
+# or
 python -m unittest discover -s tests -v
 ```
 

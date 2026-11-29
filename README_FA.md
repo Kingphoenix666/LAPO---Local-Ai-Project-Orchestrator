@@ -181,11 +181,13 @@ python -m lapo.cli run --config project.json --profile gyro_m_256k_native --non-
 ---
 ## ۶. اجرای تست‌های خودکار
 
-برای اطمینان از سلامت کامل موتور، ۲۲ تست واحد و تست یکپارچه (با سرور شبیه‌سازی‌شده‌ی `MockStrataServer`) در پروژه قرار داده شده است:
+برای اطمینان از سلامت کامل موتور، ۶۰ تست خودکار واحد و یکپارچه (با سرور شبیه‌سازی‌شده‌ی `MockStrataServer`) در پروژه قرار داده شده است:
 
 <div dir="ltr">
 
 ```bash
+python -m pytest -q
+# یا:
 python -m unittest discover -s tests -v
 ```
 
@@ -204,15 +206,21 @@ python -m unittest discover -s tests -v
 
 
 ---
-
-## تازه‌های نسخه <bdi>v1.2.0</bdi> (<bdi>Strata</bdi>، <bdi>HotRod</bdi> و گاردهای اجرایی)
-
-نسخه <bdi>1.2.0</bdi> یک جهش چندبخشی شامل به‌روزرسانی‌های <bdi>Strata</bdi>، پروفایل‌ها و کنترل‌های <bdi>HotRod</bdi>، تله‌متری دقیق‌تر و گاردهای محافظتی در حین اجراست:
-
-* **همگام‌سازی با <bdi>Strata</bdi> و تله‌متری تفکیکی:** پشتیبانی از <bdi>component_versions</bdi> (`app`, `control`, `engine`, `service`) در کنار <bdi>engine_version</bdi>، بهبود کشف مدل‌های سفارشی (`--model-path`) و راهنمای خطای اتصال، تفکیک شمارنده‌های دلتا از معیارهای لحظه‌ای/نسبتی و ثبت داده‌های <bdi>expert_tier_activity</bdi>، <bdi>conversation_cache</bdi> و <bdi>system_resource_usage</bdi>.
-* **پروفایل‌ها و کنترل‌های <bdi>HotRod</bdi> به همراه محدودیت بودجه و گاردهای درجا زدن:** هم‌راستاسازی پروفایل‌های <bdi>HotRod</bdi> با تنظیمات تست‌شده سخت‌افزار/موتور، افزودن سقف‌های <bdi>--max-turns</bdi>، <bdi>--max-elapsed-seconds</bdi> و <bdi>--max-errors</bdi>، اتصال واقعی <bdi>max_same_file_edits</bdi> (`--max-same-file-edits` با قابلیت غیرفعال‌سازی از طریق `0` یا `None`) و افزودن <bdi>Read/Probe Stall Guard</bdi> (`--max-read-probe-streak`، پیش‌فرض `6` و پس از قبولی <bdi>run_checks</bdi> برابر `3`) برای شکستن چرخه‌های خواندن/پروب بدون ویرایش.
-* **محافظت از فایل‌های قفل‌شده در <bdi>run_terminal</bdi>، لاگ کامل خروجی و <bdi>UTF-8</bdi> در <bdi>PowerShell</bdi>:** بررسی هش فایل‌های قفل‌شده قبل و بعد از <bdi>run_terminal</bdi> و بازگردانی خودکار بایت‌به‌بایت (`--no-auto-restore-locked-on-terminal`)، ذخیره خروجی کاملِ بریده‌شده در `.orchestrator/logs/terminal_*.log` همراه با <bdi>full_output_path</bdi> و امکان مطالعه فقط‌خواندنی با <bdi>read_file</bdi>، و تنظیم <bdi>UTF-8</bdi> و کد خروج دقیق در اجرای <bdi>PowerShell</bdi>/<bdi>pwsh</bdi>.
-* **جستجوی تک‌فایل در <bdi>search_text</bdi> و استاب ضدتقلید:** رفع مشکل <bdi>search_text</bdi> روی فایل تکی و شفاف‌سازی متن استاب <bdi>Compaction</bdi> همراه با مسدودسازی نوشتن یا پچ کردن متن استاب به‌جای محتوای واقعی.
-* **پوشش تست و پایداری در اجراهای طولانی:** قبولی کامل **۶۰ از ۶۰** تست (`python -m pytest -q`) و راستی‌آزمایی در اجرای چندفازه طولانی شامل اجرای ۵٬۲۰۲.۳۷ دقیقه‌ای <bdi>Version3</bdi> (`2,439` درخواست و `2,788` فراخوانی ابزار با `0` کامپکشن و `0` خطای تکراری).
+## ۸. تازه‌های نسخه <bdi>v1.2.0</bdi> (<bdi>Strata 0.2.23</bdi>، <bdi>HotRod</bdi> و گاردهای اجرایی)
+نسخه <bdi>1.2.0</bdi> یک جهش بزرگ در پایداری اجراهای طولانی است و به‌روزرسانی‌های <bdi>Strata</bdi>، همگام‌سازی پروفایل‌ها و تله‌متری <bdi>HotRod</bdi> و گاردهای میدانی اجرا را در یک نسخه یکپارچه می‌کند:
+### محورهای اصلی نسخه <bdi>1.2.0</bdi>
+* **سازگاری با <bdi>Strata 0.2.23</bdi> و تفکیک خطاهای موتور:** ثبت تفکیکی <bdi>component_versions</bdi> (`app`, `control`, `engine`, `service`) در کنار <bdi>engine_version</bdi>، بهبود کشف مدل‌های سفارشی (`--model-path`) و راهنمای دقیق خطای اتصال/پورت، و تفکیک `ENGINE_FAULT` (از جمله کرش‌های غیر OOM) از `ENGINE_TERMINATED` و `OOM`.
+* **پروفایل‌های <bdi>HotRod</bdi> و تله‌متری دقیق:** هم‌راستاسازی پروفایل‌های <bdi>HotRod</bdi> با فلگ‌های تست‌شده سخت‌افزار/موتور، جداسازی شمارنده‌های دلتا از معیارهای لحظه‌ای و ثبت اسنپ‌شات‌های <bdi>expert_tier_activity</bdi>، <bdi>conversation_cache</bdi> و <bdi>system_resource_usage</bdi>.
+* **کنترل بودجه، ضدتکرار و گارد درجا زدن (<bdi>Read/Probe Stall</bdi>):** افزودن سقف‌های `--max-turns`، `--max-elapsed-seconds` و `--max-errors`، اتصال واقعی `--max-same-file-edits` (مقدار `0` برای غیرفعال‌سازی، با معافیت پوشه `.lapo-command/`) و افزودن `--max-read-probe-streak` (پیش‌فرض `6` و پس از قبولی تست‌ها برابر `3`) برای شکستن چرخه‌های خواندن/جستجوی بدون ویرایش.
+* **محافظت از فایل‌های قفل‌شده در <bdi>run_terminal</bdi>، لاگ کامل خروجی و <bdi>UTF-8</bdi> در <bdi>PowerShell</bdi>:** بررسی هش <bdi>SHA-256</bdi> فایل‌های قفل‌شده پیش و پس از اجرای دستور و بازگردانی خودکار بایت‌به‌بایت (`--no-auto-restore-locked-on-terminal`)، ذخیره خروجی کاملِ بریده‌شده در `.orchestrator/logs/terminal_*.log` با امکان مطالعه فقط‌خواندنی در `read_file` و تنظیم اجباری <bdi>UTF-8</bdi> و کد خروج دقیق در `PowerShell`/`pwsh`.
+* **بهبود ابزارها، استاب ضدتقلید و پایداری ویندوز:** رفع جستجوی تک‌فایل در `search_text`، شفاف‌سازی استاب‌های <bdi>Compaction</bdi> و مسدودسازی نوشتن/پچ کردن متن استاب روی دیسک، نادیده‌گرفتن بلوک‌های `<file>` خالی یا درون‌خطی، افزودن مکانیزم تلاش مجدد برای قفل‌های موقت ویندوز (`WinError 5` و `WinError 32`) و غیربحرانی کردن خطای ذخیره `usage.json`.
+### فلگ‌های جدید <bdi>CLI</bdi> در نسخه <bdi>1.2.0</bdi>
+| فلگ | کاربرد |
+| :--- | :--- |
+| `--max-turns` / `--max-elapsed-seconds` / `--max-errors` | تعیین سقف بودجه نوبت، زمان و خطا برای اجراهای خودکار |
+| `--max-same-file-edits` | محدودیت ویرایش متوالی روی یک فایل (`0` برای غیرفعال‌سازی) |
+| `--max-read-probe-streak` | شکستن چرخه‌های متوالی خواندن و بررسی بدون ویرایش |
+| `--no-auto-restore-locked-on-terminal` | غیرفعال‌سازی بازگردانی خودکار فایل قفل‌شده پس از `run_terminal` |
+> **راستی‌آزمایی پایداری طولانی‌مدت:** قبولی **۶۰ از ۶۰** تست خودکار (`python -m pytest -q`) و عبور موفق از اجرای چندفازه **۸۶.۷ ساعته** (`5,202.37` دقیقه) پروژه <bdi>Version3</bdi> با کانتکست <bdi>512K</bdi> (`2,439` درخواست مدل، `2,788` فراخوانی ابزار، `6.88M` کاراکتر فشرده‌سازی تاریخچه، **۰** کامپکشن و **۰** تلاش مجدد).
 
 </div>
