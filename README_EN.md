@@ -1,10 +1,5 @@
-<div align="center">
 # Local AI Project Orchestrator (LAPO) — Documentation
-[Main Page](README.md) &nbsp;•&nbsp;
-[**نسخه فارسی (README_FA.md)**](README_FA.md) &nbsp;•&nbsp;
-[Security](SECURITY.md) &nbsp;•&nbsp;
-[Changelog](CHANGELOG.md)
-</div>
+[Main Page](README.md) • [**نسخه فارسی (README_FA.md)**](README_FA.md) • [Security](SECURITY.md) • [Changelog](CHANGELOG.md)
 ---
 ## 1. Overview
 **Local AI Project Orchestrator (LAPO)** is a cross-platform Python (3.10+) supervisory system that transforms locally hosted language models—primarily **Strata** and any server implementing the OpenAI-compatible Chat Completions API—into structured, unattended, multi-phase engineering agents.

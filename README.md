@@ -1,4 +1,3 @@
-<div align="center">
 # Local AI Project Orchestrator (LAPO)
 **Turn local LLMs (Strata, llama.cpp, LM Studio, vLLM) into reliable, unattended, multi-phase engineering agents.**
 [![Version](https://img.shields.io/badge/Version-1.3.0-2f81f7?style=flat-square)](CHANGELOG.md)
@@ -6,12 +5,7 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-2ea043?style=flat-square)](#quick-start)
 [![Interfaces](https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-d29922?style=flat-square)](#quick-start)
 [![Tests](https://img.shields.io/badge/Automated%20Tests-100%20Passed-238636?style=flat-square)](tests/)
-<br>
-[**English Documentation (README_EN.md)**](README_EN.md) &nbsp;•&nbsp;
-[**مستندات کامل فارسی (README_FA.md)**](README_FA.md) &nbsp;•&nbsp;
-[**Security Model**](SECURITY.md) &nbsp;•&nbsp;
-[**Changelog**](CHANGELOG.md)
-</div>
+[**English Documentation (README_EN.md)**](README_EN.md) • [**مستندات کامل فارسی (README_FA.md)**](README_FA.md) • [**Security Model**](SECURITY.md) • [**Changelog**](CHANGELOG.md)
 <img width="1650" height="1008" alt="LAPO" src="https://github.com/user-attachments/assets/b4d50133-79a2-4935-a64e-5b5da3ec840d" />
 ---
 ## What is LAPO?
@@ -94,7 +88,4 @@ python -m pytest -q
 python -m unittest discover -s tests -v
 ```
 ---
-<div align="center">
-Need full setup, configuration, and troubleshooting guides?  
-Read [**README_EN.md**](README_EN.md) (English) or [**README_FA.md**](README_FA.md) (فارسی).
-</div>
+Need full setup, configuration, and troubleshooting guides? Read [**README_EN.md**](README_EN.md) (English) or [**README_FA.md**](README_FA.md) (فارسی).
