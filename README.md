@@ -94,4 +94,5 @@ python -m pytest -q
 python -m unittest discover -s tests -v
 ```
 ---
-Need full setup, configuration, and troubleshooting guides? Read [**README_EN.md**](README_EN.md) (English) or [**README_FA.md**](README_FA.md) (فارسی).
+Need full setup, configuration, and troubleshooting guides?
+Read [**README_EN.md**](README_EN.md) (English) or [**README_FA.md**](README_FA.md) (فارسی).
