@@ -10,7 +10,8 @@
 [**English Documentation (README_EN.md)**](README_EN.md) • [**مستندات کامل فارسی (README_FA.md)**](README_FA.md) • [**Security Model**](SECURITY.md) • [**Changelog**](CHANGELOG.md)
 
 
-<img width="1650" height="1008" alt="LAPO" src="https://github.com/user-attachments/assets/b4d50133-79a2-4935-a64e-5b5da3ec840d" />
+<img width="2560" height="1392" alt="LAPO_V1 3 0" src="https://github.com/user-attachments/assets/4af1672a-288f-4a45-a05c-9593222b1da3" />
+
 
 ---
 ## What is LAPO?
