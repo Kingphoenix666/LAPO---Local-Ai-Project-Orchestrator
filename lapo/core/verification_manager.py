@@ -1,25 +1,39 @@
 """
-Safe allowlisted command execution (shell=False), trusted pre-flight workspace dependency
-bootstrap (using Primary -> Fallback proxy), unattended smart auto-verification,
-ANSI sanitization, SHA-256 worktree fingerprinting, Git inspection, and contract extraction.
+Safe allowlisted command execution (shell=False), multi-profile terminal execution via
+TerminalRunner (`restricted` / `approved_full_access` / `trusted_full_access`), trusted
+pre-flight workspace dependency bootstrap, and unattended smart auto-verification.
+Delegates worktree inspection/fingerprinting & shell wrappers to `worktree_inspector.py`.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import py_compile
-import re
 import shlex
 import shutil
 import subprocess
-import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from lapo.config import NO_PROXY_HOSTS, RuntimeConfig, resolve_active_proxy
+from lapo.core.terminal_runner import (
+    TerminalApprovalCallback,
+    TerminalRunner,
+    analyze_command_risk,
+)
+from lapo.core.worktree_inspector import (
+    IGNORED_WALK_DIRS,
+    _resolve_native_node_cli,
+    _wrap_powershell_utf8,
+    compute_worktree_fingerprint,
+    extract_file_contracts,
+    get_git_state,
+    resolve_executable,
+    strip_ansi,
+)
 from lapo.events import EventBus, EventType
 from lapo.models import (
     VerificationCommandResult,
@@ -27,22 +41,19 @@ from lapo.models import (
     utc_now_iso,
 )
 
+__all__ = [
+    "BUILTIN_SAFE_TEST_PREFIXES",
+    "FORBIDDEN_CONTROL_CHARS",
+    "IGNORED_WALK_DIRS",
+    "VerificationManager",
+    "_resolve_native_node_cli",
+    "_wrap_powershell_utf8",
+    "resolve_executable",
+    "strip_ansi",
+]
+
 
 FORBIDDEN_CONTROL_CHARS = set("\n\r\x00")
-_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\x1b[@-Z\\-_]")
-
-IGNORED_WALK_DIRS = {
-    ".git",
-    ".orchestrator",
-    "node_modules",
-    "__pycache__",
-    ".venv",
-    "venv",
-    "dist",
-    "build",
-    ".pytest_cache",
-    ".mypy_cache",
-}
 
 BUILTIN_SAFE_TEST_PREFIXES: List[Tuple[str, ...]] = [
     ("python", "-m", "unittest"),
@@ -78,108 +89,6 @@ BUILTIN_SAFE_TEST_PREFIXES: List[Tuple[str, ...]] = [
     ("cargo", "test"),
 ]
 
-_CONTRACT_PATTERNS: Dict[str, re.Pattern[str]] = {
-    ".py": re.compile(r"^\s*(?:async\s+)?(?:def|class)\s+([A-Za-z0-9_]+[^\n:]*)", re.MULTILINE),
-    ".ts": re.compile(
-        r"^\s*export\s+(?:default\s+)?(?:async\s+)?(?:function|interface|type|class|const|enum)\s+([A-Za-z0-9_]+[^\n\{;]*)",
-        re.MULTILINE,
-    ),
-    ".tsx": re.compile(
-        r"^\s*export\s+(?:default\s+)?(?:async\s+)?(?:function|interface|type|class|const|enum)\s+([A-Za-z0-9_]+[^\n\{;]*)",
-        re.MULTILINE,
-    ),
-    ".js": re.compile(
-        r"^\s*export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const)\s+([A-Za-z0-9_]+[^\n\{;]*)",
-        re.MULTILINE,
-    ),
-    ".go": re.compile(r"^(?:func|type)\s+([A-Z][A-Za-z0-9_]*[^\n\{]*)", re.MULTILINE),
-    ".rs": re.compile(
-        r"^\s*pub\s+(?:async\s+)?(?:fn|struct|enum|trait|type)\s+([A-Za-z0-9_]+[^\n\{;]*)",
-        re.MULTILINE,
-    ),
-}
-
-
-def strip_ansi(text: str) -> str:
-    """Remove ANSI terminal color/cursor escape codes from subprocess output."""
-    return _ANSI_ESCAPE_RE.sub("", text or "")
-
-
-def resolve_executable(bin_name: str) -> str:
-    stem = Path(bin_name).stem.lower()
-    if stem in ("python", "python3"):
-        return sys.executable
-    found = shutil.which(bin_name)
-    if not found and os.name == "nt":
-        found = shutil.which(f"{bin_name}.exe") or shutil.which(f"{bin_name}.cmd")
-    if not found:
-        raise FileNotFoundError(f"Executable '{bin_name}' not found in PATH.")
-    return found
-
-
-def _resolve_native_node_cli(argv: List[str], cwd: Path) -> Optional[List[str]]:
-    if len(argv) >= 2 and Path(argv[0]).stem.lower() == "npx":
-        tool = argv[1]
-        rest = argv[2:]
-        local_bins = {
-            "tsc": cwd / "node_modules" / "typescript" / "bin" / "tsc",
-            "vitest": cwd / "node_modules" / "vitest" / "vitest.mjs",
-            "vite": cwd / "node_modules" / "vite" / "bin" / "vite.js",
-        }
-        if tool in local_bins and local_bins[tool].is_file():
-            return [resolve_executable("node"), str(local_bins[tool])] + rest
-    return None
-
-
-_PS_UTF8_PREAMBLE = (
-    "$__lapoUtf8 = New-Object System.Text.UTF8Encoding $false; "
-    "try { [Console]::InputEncoding = $__lapoUtf8 } catch {}; "
-    "try { [Console]::OutputEncoding = $__lapoUtf8 } catch {}; "
-    "$OutputEncoding = $__lapoUtf8; "
-    "$PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'; "
-    "$PSDefaultParameterValues['Set-Content:Encoding'] = 'utf8'; "
-)
-_PS_TWO_ARG_FLAGS = {
-    "-executionpolicy", "-ep", "-windowstyle", "-w",
-    "-inputformat", "-if", "-outputformat", "-of", "-workingdirectory", "-wd",
-}
-
-
-def _ps_single_quote(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'"
-
-
-def _wrap_powershell_utf8(full_argv: List[str]) -> List[str]:
-    """Ensure PowerShell/pwsh commands default to UTF-8 (no BOM) without altering allowlist parsing."""
-    if not full_argv or Path(full_argv[0]).stem.lower() not in ("powershell", "pwsh"):
-        return full_argv
-    i = 1
-    while i < len(full_argv):
-        tok = full_argv[i].lower()
-        if tok in _PS_TWO_ARG_FLAGS:
-            i += 2
-            continue
-        if tok in ("-command", "-c") and i + 1 < len(full_argv):
-            body = " ".join(full_argv[i + 1 :])
-            return full_argv[:i] + ["-Command", _PS_UTF8_PREAMBLE + body]
-        if tok in ("-file", "-f") and i + 1 < len(full_argv):
-            script_path = full_argv[i + 1]
-            script_args = full_argv[i + 2 :]
-            if "/" not in script_path and "\\" not in script_path and not Path(script_path).is_absolute():
-                script_path = ".\\" + script_path
-            quoted_args = "".join(" " + _ps_single_quote(a) for a in script_args)
-            ps_cmd = (
-                f"{_PS_UTF8_PREAMBLE}$global:LASTEXITCODE = 0; "
-                f"& {_ps_single_quote(script_path)}{quoted_args}; "
-                "$__lapoOk = $?; "
-                "if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE } "
-                "elseif (-not $__lapoOk) { exit 1 } "
-                "else { exit 0 }"
-            )
-            return full_argv[:i] + ["-Command", ps_cmd]
-        i += 1
-    return full_argv
-
 
 def _strip_matching_outer_quotes(token: str) -> str:
     if len(token) >= 2 and token[0] == token[-1] and token[0] in ('"', "'"):
@@ -189,14 +98,16 @@ def _strip_matching_outer_quotes(token: str) -> str:
 
 class VerificationManager:
     """
-    Runs strictly allowlisted commands, trusted pre-flight workspace dependency bootstrap,
-    and unattended smart auto-verification with shell=False.
+    Runs strictly allowlisted commands in Restricted mode, routes Full Access terminal
+    commands through `TerminalRunner`, executes trusted pre-flight workspace dependency
+    bootstrap, and performs unattended smart auto-verification.
     """
 
     def __init__(self, config: RuntimeConfig, event_bus: Optional[EventBus] = None) -> None:
         self.config = config
         self.workspace_root = config.workspace_dir.resolve()
         self.events = event_bus or EventBus()
+        self.terminal_runner = TerminalRunner(config, event_bus=self.events)
         self.last_suite_result: Optional[VerificationSuiteResult] = None
 
     def _build_subprocess_env(self, active_proxy_override: Optional[str] = None) -> Dict[str, str]:
@@ -221,11 +132,7 @@ class VerificationManager:
         return env
 
     def bootstrap_workspace_dependencies(self, timeout_s: int = 300) -> Optional[Dict[str, Any]]:
-        """
-        Trusted Orchestrator-side pre-flight check (never callable by LLM tools).
-        If `package.json` exists in Workspace while `node_modules/` is missing or empty,
-        automatically runs `npm install` via Primary -> Fallback proxy before execution starts.
-        """
+        """Trusted Orchestrator-side pre-flight `npm install` when `package.json` lacks `node_modules/`."""
         pkg_json = self.workspace_root / "package.json"
         if not pkg_json.is_file():
             return None
@@ -243,15 +150,10 @@ class VerificationManager:
             self.config.fallback_proxy,
         )
         route_msg = f"{route_label} ({active_proxy})" if active_proxy else route_label
-        self.events.emit(
-            EventType.STATUS,
-            f"Installing missing Node dependencies (`npm install`) via {route_msg}...",
-            level="info",
-        )
+        self.events.emit(EventType.STATUS, f"Installing missing Node dependencies (`npm install`) via {route_msg}...")
         self.events.emit(
             EventType.LOG,
             f"[BOOTSTRAP] Detected package.json with missing node_modules. Running `npm install` via {route_msg}...",
-            level="info",
         )
 
         npm_exe = resolve_executable("npm")
@@ -274,12 +176,10 @@ class VerificationManager:
         )
         dur = round(time.time() - start, 2)
         if proc.returncode != 0:
-            err_tail = strip_ansi(proc.stderr or proc.stdout or f"exit_code={proc.returncode}").strip()[-600:]
-            self.events.emit(
-                EventType.LOG,
-                f"[BOOTSTRAP FAILED] `npm install` failed in {dur}s: {err_tail}",
-                level="error",
-            )
+            err_tail = self.terminal_runner.sanitize_text(
+                proc.stderr or proc.stdout or f"exit_code={proc.returncode}"
+            ).strip()[-600:]
+            self.events.emit(EventType.LOG, f"[BOOTSTRAP FAILED] `npm install` failed in {dur}s: {err_tail}", level="error")
             raise RuntimeError(f"Pre-flight `npm install` failed (exit {proc.returncode}): {err_tail}")
 
         self.events.emit(
@@ -323,11 +223,7 @@ class VerificationManager:
 
     def _run_tokens(self, tokens: List[str], timeout_s: int = 120) -> subprocess.CompletedProcess[str]:
         native = _resolve_native_node_cli(tokens, self.workspace_root)
-        if native is not None:
-            full_argv = native
-        else:
-            full_argv = _wrap_powershell_utf8([resolve_executable(tokens[0])] + tokens[1:])
-
+        full_argv = native if native is not None else _wrap_powershell_utf8([resolve_executable(tokens[0])] + tokens[1:])
         return subprocess.run(
             full_argv,
             cwd=self.workspace_root,
@@ -345,8 +241,10 @@ class VerificationManager:
         self,
         cmd_str: str,
         allowlist: List[str],
-        timeout_s: int = 300,
+        timeout_s: Optional[int] = None,
     ) -> VerificationCommandResult:
+        """Strictly shell=False allowlisted command runner (Restricted mode & phase checks)."""
+        effective_timeout = int(timeout_s if timeout_s is not None else self.config.terminal.command_timeout_s)
         tokens = self._parse_safe_tokens(cmd_str)
         norm_target = self._normalize_command(tokens)
 
@@ -366,33 +264,31 @@ class VerificationManager:
 
         start = time.time()
         try:
-            proc = self._run_tokens(tokens, timeout_s=timeout_s)
+            proc = self._run_tokens(tokens, timeout_s=effective_timeout)
             dur = round(time.time() - start, 3)
-            full_stdout = strip_ansi(proc.stdout or "")
-            full_stderr = strip_ansi(proc.stderr or "")
+            full_stdout = self.terminal_runner.sanitize_text(proc.stdout or "")
+            full_stderr = self.terminal_runner.sanitize_text(proc.stderr or "")
             stdout_truncated = len(full_stdout) > 4000
             stderr_truncated = len(full_stderr) > 4000
-            clean_stdout = full_stdout[-4000:]
-            clean_stderr = full_stderr[-4000:]
             res = VerificationCommandResult(
-                command=cmd_str,
+                command=self.terminal_runner.sanitize_text(cmd_str),
                 exit_code=proc.returncode,
                 passed=(proc.returncode == 0),
-                stdout=clean_stdout,
-                stderr=clean_stderr,
+                stdout=full_stdout[-4000:],
+                stderr=full_stderr[-4000:],
                 duration_s=dur,
             )
             if stdout_truncated or stderr_truncated:
                 try:
                     self.config.logs_dir.mkdir(parents=True, exist_ok=True)
                     log_name = f"terminal_{int(time.time() * 1000)}_{os.getpid()}.log"
-                    log_path = self.config.logs_dir / log_name
-                    log_body = (
-                        f"COMMAND: {cmd_str}\nEXIT_CODE: {proc.returncode}\nDURATION_S: {dur}\n"
+                    (self.config.logs_dir / log_name).write_text(
+                        f"COMMAND: {self.terminal_runner.sanitize_text(cmd_str)}\n"
+                        f"EXIT_CODE: {proc.returncode}\nDURATION_S: {dur}\n"
                         f"=== STDOUT ({len(full_stdout)} chars) ===\n{full_stdout}\n"
-                        f"=== STDERR ({len(full_stderr)} chars) ===\n{full_stderr}\n"
+                        f"=== STDERR ({len(full_stderr)} chars) ===\n{full_stderr}\n",
+                        encoding="utf-8",
                     )
-                    log_path.write_text(log_body, encoding="utf-8")
                     res._full_output_path = f".orchestrator/logs/{log_name}"  # type: ignore[attr-defined]
                     res._stdout_truncated = stdout_truncated  # type: ignore[attr-defined]
                     res._stderr_truncated = stderr_truncated  # type: ignore[attr-defined]
@@ -400,15 +296,95 @@ class VerificationManager:
                     pass
             return res
         except Exception as err:
-            dur = round(time.time() - start, 3)
             return VerificationCommandResult(
-                command=cmd_str,
+                command=self.terminal_runner.sanitize_text(cmd_str),
                 exit_code=-1,
                 passed=False,
                 stdout="",
-                stderr=strip_ansi(str(err)),
-                duration_s=dur,
+                stderr=self.terminal_runner.sanitize_text(str(err)),
+                duration_s=round(time.time() - start, 3),
             )
+
+    def run_terminal_command(
+        self,
+        cmd_str: str,
+        allowlist: List[str],
+        *,
+        phase_id: int = 1,
+        timeout_s: Optional[int] = None,
+        stop_event: Optional[threading.Event] = None,
+        approval_callback: Optional[TerminalApprovalCallback] = None,
+    ) -> VerificationCommandResult:
+        """Profile-aware unified entrypoint for the model's `run_terminal` tool."""
+        profile = self.config.terminal.profile
+        effective_timeout = int(timeout_s if timeout_s is not None else self.config.terminal.command_timeout_s)
+
+        if profile in ("approved_full_access", "trusted_full_access"):
+            return self.terminal_runner.run_full_access_command(
+                cmd_str,
+                env=self._build_subprocess_env(),
+                phase_id=phase_id,
+                timeout_s=effective_timeout,
+                stop_event=stop_event,
+                approval_callback=approval_callback,
+            )
+
+        risk_level, risk_reasons = analyze_command_risk(cmd_str)
+        try:
+            res = self.run_single_allowed_command(cmd_str, allowlist, timeout_s=effective_timeout)
+        except PermissionError as err:
+            self.terminal_runner.append_audit_record(
+                {
+                    "phase_id": phase_id,
+                    "profile": "restricted",
+                    "shell": "none(shell=False)",
+                    "cwd": str(self.workspace_root),
+                    "command": cmd_str,
+                    "risk_level": risk_level,
+                    "risk_reasons": risk_reasons,
+                    "approval_decision": "blocked_restricted_allowlist",
+                    "approval_note": str(err),
+                    "exit_code": -1,
+                    "passed": False,
+                    "duration_s": 0.0,
+                    "timed_out": False,
+                    "stopped_by_user": False,
+                    "process_tree_killed": False,
+                }
+            )
+            raise
+
+        res._terminal_meta = {  # type: ignore[attr-defined]
+            "profile": "restricted",
+            "shell": "none(shell=False)",
+            "risk_level": risk_level,
+            "approval_decision": "allowlisted",
+            "timed_out": False,
+            "stopped_by_user": False,
+            "process_tree_killed": False,
+            "audit_log": f".orchestrator/logs/{self.terminal_runner.AUDIT_FILENAME}",
+        }
+        self.terminal_runner.append_audit_record(
+            {
+                "phase_id": phase_id,
+                "profile": "restricted",
+                "shell": "none(shell=False)",
+                "cwd": str(self.workspace_root),
+                "command": cmd_str,
+                "risk_level": risk_level,
+                "risk_reasons": risk_reasons,
+                "approval_decision": "allowlisted",
+                "approval_note": "Allowed by Restricted allowlist",
+                "exit_code": res.exit_code,
+                "passed": res.passed,
+                "duration_s": res.duration_s,
+                "timed_out": False,
+                "stopped_by_user": False,
+                "process_tree_killed": False,
+                "full_output_path": getattr(res, "_full_output_path", None),
+            }
+        )
+        return res
 
     def _has_python_test_files(self) -> bool:
         for root_dir, dirnames, filenames in os.walk(self.workspace_root):
@@ -441,8 +417,7 @@ class VerificationManager:
                         continue
                     targets.append(Path(root_dir) / fname)
 
-        py_files = [p for p in targets if p.suffix.lower() == ".py"]
-        for py_file in py_files:
+        for py_file in (p for p in targets if p.suffix.lower() == ".py"):
             rel = py_file.relative_to(self.workspace_root).as_posix()
             t0 = time.time()
             try:
@@ -470,8 +445,7 @@ class VerificationManager:
                     )
                 )
 
-        json_files = [p for p in targets if p.suffix.lower() == ".json"]
-        for jf in json_files:
+        for jf in (p for p in targets if p.suffix.lower() == ".json"):
             rel = jf.relative_to(self.workspace_root).as_posix()
             t0 = time.time()
             try:
@@ -499,44 +473,23 @@ class VerificationManager:
                     )
                 )
 
+        auto_cmds: List[Tuple[str, int]] = []
         if self._has_python_test_files():
-            cmd = "python -m unittest discover -v"
-            self.events.emit(EventType.LOG, f"[AUTO-VERIFY Phase {phase_id}] Running detected Python tests: {cmd}")
-            res = self.run_single_allowed_command(cmd, [cmd], timeout_s=120)
-            results.append(res)
-            if not res.passed:
-                all_passed = False
-
+            auto_cmds.append(("python -m unittest discover -v", 120))
         if (self.workspace_root / "tsconfig.json").is_file() and (
             self.workspace_root / "node_modules" / "typescript" / "bin" / "tsc"
         ).is_file():
-            cmd = "npx tsc --noEmit"
-            self.events.emit(EventType.LOG, f"[AUTO-VERIFY Phase {phase_id}] Running: {cmd}")
-            res = self.run_single_allowed_command(cmd, [cmd], timeout_s=120)
-            results.append(res)
-            if not res.passed:
-                all_passed = False
-
+            auto_cmds.append(("npx tsc --noEmit", 120))
         if (self.workspace_root / "node_modules" / "vitest" / "vitest.mjs").is_file():
-            cmd = "npx vitest run"
-            self.events.emit(EventType.LOG, f"[AUTO-VERIFY Phase {phase_id}] Running: {cmd}")
-            res = self.run_single_allowed_command(cmd, [cmd], timeout_s=120)
-            results.append(res)
-            if not res.passed:
-                all_passed = False
-
+            auto_cmds.append(("npx vitest run", 120))
         if (self.workspace_root / "go.mod").is_file() and shutil.which("go"):
-            cmd = "go test ./..."
-            self.events.emit(EventType.LOG, f"[AUTO-VERIFY Phase {phase_id}] Running: {cmd}")
-            res = self.run_single_allowed_command(cmd, [cmd], timeout_s=120)
-            results.append(res)
-            if not res.passed:
-                all_passed = False
-
+            auto_cmds.append(("go test ./...", 120))
         if (self.workspace_root / "Cargo.toml").is_file() and shutil.which("cargo"):
-            cmd = "cargo check"
+            auto_cmds.append(("cargo check", 180))
+
+        for cmd, timeout_val in auto_cmds:
             self.events.emit(EventType.LOG, f"[AUTO-VERIFY Phase {phase_id}] Running: {cmd}")
-            res = self.run_single_allowed_command(cmd, [cmd], timeout_s=180)
+            res = self.run_single_allowed_command(cmd, [cmd], timeout_s=timeout_val)
             results.append(res)
             if not res.passed:
                 all_passed = False
@@ -581,7 +534,6 @@ class VerificationManager:
         if not clean_cmds:
             if self.config.unattended_auto_verify:
                 return self.run_auto_verification(phase_id, modified_files=modified_files)
-
             suite = VerificationSuiteResult(
                 phase_id=phase_id,
                 status="manual_required",
@@ -619,11 +571,7 @@ class VerificationManager:
             if not res.passed:
                 all_passed = False
                 err_preview = strip_ansi(res.stderr or res.stdout or f"exit_code={res.exit_code}").strip()[:300]
-                self.events.emit(
-                    EventType.LOG,
-                    f"[VERIFY FAILED Phase {phase_id}] `{cmd}` -> {err_preview}",
-                    level="error",
-                )
+                self.events.emit(EventType.LOG, f"[VERIFY FAILED Phase {phase_id}] `{cmd}` -> {err_preview}", level="error")
 
         suite = VerificationSuiteResult(
             phase_id=phase_id,
@@ -642,142 +590,13 @@ class VerificationManager:
         return suite
 
     def compute_worktree_fingerprint(self) -> str:
-        hasher = hashlib.sha256()
-        collected: List[Path] = []
-
-        if self.workspace_root.is_dir():
-            for root_dir, dirnames, filenames in os.walk(self.workspace_root):
-                dirnames[:] = [d for d in sorted(dirnames) if d not in IGNORED_WALK_DIRS]
-                for fname in sorted(filenames):
-                    if (
-                        fname.endswith(".tmp")
-                        or fname == "user_request.json"
-                        or fname.startswith("readed_user_request_")
-                    ):
-                        continue
-                    collected.append(Path(root_dir) / fname)
-
-        for p in sorted(collected):
-            try:
-                rel = p.resolve().relative_to(self.workspace_root).as_posix()
-                hasher.update(rel.encode("utf-8"))
-                hasher.update(b"\0")
-                hasher.update(p.read_bytes())
-                hasher.update(b"\0")
-            except Exception:
-                continue
-
-        return f"sha256:{hasher.hexdigest()}"
+        return compute_worktree_fingerprint(self.workspace_root)
 
     def get_git_state(self) -> Dict[str, Any]:
-        fp = self.compute_worktree_fingerprint()
-        info: Dict[str, Any] = {
-            "is_git_repo": False,
-            "head_commit": "none",
-            "branch": "none",
-            "staged_files": [],
-            "unstaged_files": [],
-            "untracked_files": [],
-            "worktree_fingerprint": fp,
-        }
-
-        if not (self.workspace_root / ".git").exists():
-            return info
-
-        try:
-            git_exe = resolve_executable("git")
-            info["is_git_repo"] = True
-
-            head_proc = subprocess.run(
-                [git_exe, "rev-parse", "--short", "HEAD"],
-                cwd=self.workspace_root,
-                shell=False,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            if head_proc.returncode == 0 and head_proc.stdout.strip():
-                info["head_commit"] = head_proc.stdout.strip()
-
-            br_proc = subprocess.run(
-                [git_exe, "rev-parse", "--abbrev-ref", "HEAD"],
-                cwd=self.workspace_root,
-                shell=False,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            if br_proc.returncode == 0 and br_proc.stdout.strip():
-                info["branch"] = br_proc.stdout.strip()
-
-            st_proc = subprocess.run(
-                [git_exe, "status", "--porcelain=v1", "-z"],
-                cwd=self.workspace_root,
-                shell=False,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=10,
-            )
-            if st_proc.returncode == 0 and st_proc.stdout:
-                entries = st_proc.stdout.decode("utf-8", errors="replace").split("\0")
-                for entry in entries:
-                    if len(entry) < 4:
-                        continue
-                    xy, fpath = entry[:2], entry[3:]
-                    if fpath.startswith(".orchestrator/") or fpath == "user_request.json":
-                        continue
-                    if xy == "??":
-                        info["untracked_files"].append(fpath)
-                    else:
-                        if xy[0] in ("M", "A", "R", "C"):
-                            info["staged_files"].append(fpath)
-                        if xy[1] == "M":
-                            info["unstaged_files"].append(fpath)
-        except Exception:
-            pass
-
-        return info
+        return get_git_state(self.workspace_root, resolve_exe_fn=resolve_executable)
 
     def extract_file_contracts(self, max_files: int = 80) -> List[Dict[str, Any]]:
-        contracts: List[Dict[str, Any]] = []
-        if not self.workspace_root.is_dir():
-            return contracts
-
-        for root_dir, dirnames, filenames in os.walk(self.workspace_root):
-            dirnames[:] = [d for d in sorted(dirnames) if d not in IGNORED_WALK_DIRS]
-            for fname in sorted(filenames):
-                if (
-                    fname.endswith(".tmp")
-                    or fname == "user_request.json"
-                    or fname.startswith("readed_user_request_")
-                ):
-                    continue
-                fpath = Path(root_dir) / fname
-                try:
-                    raw = fpath.read_bytes()
-                    rel = fpath.resolve().relative_to(self.workspace_root).as_posix()
-                    f_hash = hashlib.sha256(raw).hexdigest()[:16]
-                    pattern = _CONTRACT_PATTERNS.get(fpath.suffix.lower())
-                    symbols: List[str] = []
-                    if pattern and len(raw) <= 512 * 1024:
-                        text = raw.decode("utf-8", errors="ignore")
-                        symbols = [m.group(0).strip()[:120] for m in pattern.finditer(text)][:25]
-                    contracts.append(
-                        {
-                            "path": rel,
-                            "sha256": f_hash,
-                            "size": len(raw),
-                            "symbols": symbols,
-                        }
-                    )
-                    if len(contracts) >= max_files:
-                        return contracts
-                except Exception:
-                    continue
-
-        return contracts
+        return extract_file_contracts(self.workspace_root, max_files=max_files)
 
     def build_machine_verified_snapshot(self) -> Dict[str, Any]:
         git_state = self.get_git_state()
@@ -785,7 +604,6 @@ class VerificationManager:
         last_v = self.last_suite_result.to_dict() if self.last_suite_result else None
         if last_v is not None:
             last_v["is_stale"] = last_v.get("worktree_fingerprint") != current_fp
-
         return {
             "timestamp": utc_now_iso(),
             "git": git_state,

@@ -13,6 +13,9 @@ from lapo.core.file_lock_manager import FileLockManager
 from lapo.models import PhasePlan, atomic_write_json, read_json_safe
 
 
+RESTORE_JOURNAL_FILENAME = "restore_journal.json"
+
+
 @dataclass
 class RecoveryInspection:
     has_existing_session: bool
@@ -24,13 +27,15 @@ class RecoveryInspection:
     total_phases: int = 0
     journal_message_count: int = 0
     lock_integrity_issues: List[Dict[str, str]] = field(default_factory=list)
+    incomplete_restore: Optional[Dict[str, Any]] = None
     reason: str = ""
 
 
 class RecoveryManager:
     """
     Manages atomic persistence of `state.json` and `journal.json`, verifies plan identity
-    before resuming, and safely archives old `.orchestrator/` runs on fresh start.
+    and incomplete restore journals before resuming, and safely archives old `.orchestrator/`
+    runs on fresh start.
     """
 
     def __init__(self, config: RuntimeConfig) -> None:
@@ -64,10 +69,31 @@ class RecoveryManager:
 
         return cleaned if len(cleaned) >= 2 else None
 
+    def inspect_incomplete_restore(self) -> Optional[Dict[str, Any]]:
+        journal_path = self.config.orchestrator_dir / RESTORE_JOURNAL_FILENAME
+        data = read_json_safe(journal_path)
+        if isinstance(data, dict) and data.get("status") != "completed":
+            return data
+        return None
+
     def inspect_workspace(
         self,
         expected_plan_id: Optional[str] = None,
     ) -> RecoveryInspection:
+        incomplete_restore = self.inspect_incomplete_restore()
+        if incomplete_restore is not None:
+            return RecoveryInspection(
+                has_existing_session=True,
+                can_resume=False,
+                incomplete_restore=incomplete_restore,
+                reason=(
+                    "Incomplete rollback detected! A previous Restore operation crashed before completing "
+                    f"(target='{incomplete_restore.get('snapshot_id')}', "
+                    f"pre_rollback='{incomplete_restore.get('pre_rollback_id')}'). "
+                    "Complete the restore or recover to pre_rollback before resuming execution."
+                ),
+            )
+
         plan_data = read_json_safe(self.config.plan_file)
         if not isinstance(plan_data, dict) or not plan_data.get("phases"):
             return RecoveryInspection(

@@ -24,3 +24,4 @@ readed_user_request_*.json
 .DS_Store
 Thumbs.db
 *.log
+release/

@@ -1,15 +1,19 @@
-"""Dynamic runtime configuration, proxy failover utilities, and private-LAN detection for LAPO."""
+"""Dynamic runtime configuration, shared GUI/CLI settings validation, proxy failover, and backup/terminal profiles."""
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import os
 import re
 import socket
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import urlparse
+
+from lapo.models import atomic_write_json, read_json_safe
 
 
 ContextSetting = Union[str, int]  # "auto" or integer token ceiling
@@ -20,7 +24,67 @@ NO_PROXY_HOSTS = "127.0.0.1,localhost,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/1
 LOCAL_BYPASS_PROXIES: Dict[str, Optional[str]] = {"http": None, "https": None}
 
 SUPPORTED_TOOL_PROTOCOLS = ("auto", "native", "text")
+SUPPORTED_TERMINAL_PROFILES = ("restricted", "approved_full_access", "trusted_full_access")
+SUPPORTED_TERMINAL_SHELLS = ("auto", "powershell", "cmd", "bash", "zsh")
+SUPPORTED_LOCKED_FILE_POLICIES = ("auto_restore", "warn_only", "quarantine")
+SUPPORTED_BACKUP_UNITS = ("minutes", "hours")
+SUPPORTED_BACKUP_STORAGE_MODES = ("lapo_data", "custom", "workspace")
+
+DEFAULT_BACKUP_EXCLUDES: Tuple[str, ...] = (
+    ".git",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    "target",
+    "dist",
+    "build",
+    ".orchestrator",
+    "backup",
+    ".lapo",
+)
+
+LEGACY_UI_PREFS_FILE = Path.home() / ".lapo_ui_prefs.json"
 _PROXY_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
+_SLUG_SAFE_RE = re.compile(r"[^a-zA-Z0-9._-]+")
+
+
+def get_lapo_data_dir() -> Path:
+    """
+    Returns LAPO's dedicated user data directory outside project workspaces.
+    Respects `LAPO_DATA_DIR` for portable installs and isolated tests.
+    """
+    override = os.environ.get("LAPO_DATA_DIR", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+
+    if sys.platform == "win32":
+        local_app = os.environ.get("LOCALAPPDATA", "").strip()
+        if local_app:
+            return (Path(local_app) / "LAPO").resolve()
+        return (Path.home() / "AppData" / "Local" / "LAPO").resolve()
+
+    if sys.platform == "darwin":
+        return (Path.home() / "Library" / "Application Support" / "LAPO").resolve()
+
+    xdg = os.environ.get("XDG_DATA_HOME", "").strip()
+    if xdg:
+        return (Path(xdg) / "lapo").resolve()
+    return (Path.home() / ".local" / "share" / "lapo").resolve()
+
+
+def get_user_settings_path() -> Path:
+    """Canonical path for user-wide LAPO preferences (separate from per-project configs)."""
+    return get_lapo_data_dir() / "user_settings.json"
+
+
+def compute_workspace_project_id(workspace_dir: Path) -> str:
+    """Stable, filesystem-safe identifier for a workspace directory (avoids name collisions)."""
+    resolved = Path(workspace_dir).expanduser().resolve()
+    raw_name = resolved.name or "workspace"
+    slug = _SLUG_SAFE_RE.sub("_", raw_name).strip("._-") or "workspace"
+    digest = hashlib.sha256(str(resolved).lower().encode("utf-8")).hexdigest()[:8]
+    return f"{slug[:40]}_{digest}"
 
 
 def parse_context_size(raw: Union[str, int, None]) -> ContextSetting:
@@ -240,9 +304,322 @@ STRATA_HOTROD_PROFILES: Dict[str, Dict[str, Any]] = {
         ],
     },
 }
+
+
+@dataclass
+class TerminalConfig:
+    """
+    Shared terminal execution & security policy (validated identically by GUI and CLI).
+    Note: Full Access profiles are an explicit trust choice, NOT an OS sandbox.
+    """
+
+    profile: str = "restricted"  # "restricted" | "approved_full_access" | "trusted_full_access"
+    trusted_full_access_acknowledged: bool = False
+    shell: str = "auto"  # "auto" | "powershell" | "cmd" | "bash" | "zsh"
+    command_timeout_s: int = 300
+    redact_secrets: bool = True
+    locked_file_policy: str = "auto_restore"  # "auto_restore" | "warn_only" | "quarantine"
+
+    def __post_init__(self) -> None:
+        self.profile = str(self.profile or "restricted").strip().lower()
+        if self.profile not in SUPPORTED_TERMINAL_PROFILES:
+            raise ValueError(
+                f"Invalid terminal profile '{self.profile}'. Must be one of {SUPPORTED_TERMINAL_PROFILES}."
+            )
+        self.trusted_full_access_acknowledged = bool(self.trusted_full_access_acknowledged)
+        if self.profile == "trusted_full_access" and not self.trusted_full_access_acknowledged:
+            raise ValueError(
+                "Terminal profile 'trusted_full_access' requires explicit opt-in "
+                "(trusted_full_access_acknowledged=True)."
+            )
+
+        self.shell = str(self.shell or "auto").strip().lower()
+        if self.shell not in SUPPORTED_TERMINAL_SHELLS:
+            raise ValueError(
+                f"Invalid terminal shell '{self.shell}'. Must be one of {SUPPORTED_TERMINAL_SHELLS}."
+            )
+
+        self.command_timeout_s = int(self.command_timeout_s)
+        if self.command_timeout_s < 5:
+            raise ValueError("terminal.command_timeout_s must be at least 5 seconds.")
+
+        self.redact_secrets = bool(self.redact_secrets)
+
+        self.locked_file_policy = str(self.locked_file_policy or "auto_restore").strip().lower()
+        if self.locked_file_policy not in SUPPORTED_LOCKED_FILE_POLICIES:
+            raise ValueError(
+                f"Invalid locked_file_policy '{self.locked_file_policy}'. "
+                f"Must be one of {SUPPORTED_LOCKED_FILE_POLICIES}."
+            )
+
+    def display_badge(self) -> str:
+        labels = {
+            "restricted": "Restricted",
+            "approved_full_access": "Full Access (Approved)",
+            "trusted_full_access": "Full Access (Trusted)",
+        }
+        return labels.get(self.profile, self.profile)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "profile": self.profile,
+            "trusted_full_access_acknowledged": self.trusted_full_access_acknowledged,
+            "shell": self.shell,
+            "command_timeout_s": self.command_timeout_s,
+            "redact_secrets": self.redact_secrets,
+            "locked_file_policy": self.locked_file_policy,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Optional[Dict[str, Any]]) -> "TerminalConfig":
+        if not isinstance(data, dict):
+            return cls()
+        return cls(
+            profile=str(data.get("profile", "restricted")),
+            trusted_full_access_acknowledged=bool(data.get("trusted_full_access_acknowledged", False)),
+            shell=str(data.get("shell", "auto")),
+            command_timeout_s=int(data.get("command_timeout_s", 300)),
+            redact_secrets=bool(data.get("redact_secrets", True)),
+            locked_file_policy=str(data.get("locked_file_policy", "auto_restore")),
+        )
+
+
+@dataclass
+class BackupConfig:
+    """
+    Shared Phase Milestone & Periodic Snapshot policy (validated identically by GUI and CLI).
+    Snapshots are organized as: <backup_root>/phase{N}/backup_YYYYMMDD_HHMMSS/
+    """
+
+    enabled: bool = True
+    milestone_on_phase_end: bool = True
+    periodic_enabled: bool = True
+    periodic_interval_value: int = 30
+    periodic_interval_unit: str = "minutes"  # "minutes" | "hours"
+    storage_mode: str = "lapo_data"  # "lapo_data" | "custom" | "workspace"
+    custom_backup_dir: Optional[Path] = None
+    max_periodic_per_phase: int = 20  # 0 = unlimited; milestones are never auto-deleted
+    disk_warning_mb: int = 1024
+    max_total_mb: Optional[int] = None
+    exclude_patterns: List[str] = field(default_factory=lambda: list(DEFAULT_BACKUP_EXCLUDES))
+
+    def __post_init__(self) -> None:
+        self.enabled = bool(self.enabled)
+        self.milestone_on_phase_end = bool(self.milestone_on_phase_end)
+        self.periodic_enabled = bool(self.periodic_enabled)
+
+        self.periodic_interval_value = int(self.periodic_interval_value)
+        if self.periodic_interval_value < 1:
+            raise ValueError("backup.periodic_interval_value must be at least 1.")
+
+        self.periodic_interval_unit = str(self.periodic_interval_unit or "minutes").strip().lower()
+        if self.periodic_interval_unit not in SUPPORTED_BACKUP_UNITS:
+            raise ValueError(
+                f"Invalid backup.periodic_interval_unit '{self.periodic_interval_unit}'. "
+                f"Must be one of {SUPPORTED_BACKUP_UNITS}."
+            )
+
+        self.storage_mode = str(self.storage_mode or "lapo_data").strip().lower()
+        if self.storage_mode not in SUPPORTED_BACKUP_STORAGE_MODES:
+            raise ValueError(
+                f"Invalid backup.storage_mode '{self.storage_mode}'. "
+                f"Must be one of {SUPPORTED_BACKUP_STORAGE_MODES}."
+            )
+
+        if self.custom_backup_dir is not None and str(self.custom_backup_dir).strip():
+            self.custom_backup_dir = Path(self.custom_backup_dir).expanduser().resolve()
+        else:
+            self.custom_backup_dir = None
+
+        if self.storage_mode == "custom" and self.custom_backup_dir is None:
+            raise ValueError("backup.custom_backup_dir is required when backup.storage_mode='custom'.")
+
+        self.max_periodic_per_phase = int(self.max_periodic_per_phase)
+        if self.max_periodic_per_phase < 0:
+            raise ValueError("backup.max_periodic_per_phase must be >= 0 (0 = unlimited).")
+
+        self.disk_warning_mb = int(self.disk_warning_mb)
+        if self.disk_warning_mb < 0:
+            raise ValueError("backup.disk_warning_mb must be >= 0.")
+
+        if self.max_total_mb is not None:
+            self.max_total_mb = int(self.max_total_mb)
+            if self.max_total_mb < 50:
+                raise ValueError("backup.max_total_mb must be at least 50 MB when set.")
+
+        # Always keep critical internal folders excluded to prevent recursive self-copying.
+        cleaned: List[str] = []
+        seen = set()
+        for pat in list(self.exclude_patterns or []) + [".orchestrator", "backup"]:
+            norm = str(pat).strip()
+            if norm and norm not in seen:
+                seen.add(norm)
+                cleaned.append(norm)
+        self.exclude_patterns = cleaned
+
+    def periodic_interval_seconds(self) -> int:
+        if not self.enabled or not self.periodic_enabled:
+            return 0
+        mult = 3600 if self.periodic_interval_unit == "hours" else 60
+        return self.periodic_interval_value * mult
+
+    def resolve_backup_root(self, workspace_dir: Path) -> Path:
+        if self.storage_mode == "custom" and self.custom_backup_dir is not None:
+            return self.custom_backup_dir
+        if self.storage_mode == "workspace":
+            return Path(workspace_dir).expanduser().resolve() / "backup"
+        return get_lapo_data_dir() / "backups" / compute_workspace_project_id(workspace_dir)
+
+    def display_badge(self) -> str:
+        if not self.enabled:
+            return "Off"
+        parts: List[str] = []
+        if self.milestone_on_phase_end:
+            parts.append("Phase")
+        if self.periodic_enabled:
+            unit_short = "h" if self.periodic_interval_unit == "hours" else "m"
+            parts.append(f"{self.periodic_interval_value}{unit_short}")
+        return " + ".join(parts) if parts else "Manual"
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "enabled": self.enabled,
+            "milestone_on_phase_end": self.milestone_on_phase_end,
+            "periodic_enabled": self.periodic_enabled,
+            "periodic_interval_value": self.periodic_interval_value,
+            "periodic_interval_unit": self.periodic_interval_unit,
+            "storage_mode": self.storage_mode,
+            "custom_backup_dir": str(self.custom_backup_dir) if self.custom_backup_dir else None,
+            "max_periodic_per_phase": self.max_periodic_per_phase,
+            "disk_warning_mb": self.disk_warning_mb,
+            "max_total_mb": self.max_total_mb,
+            "exclude_patterns": list(self.exclude_patterns),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Optional[Dict[str, Any]]) -> "BackupConfig":
+        if not isinstance(data, dict):
+            return cls()
+        raw_custom = data.get("custom_backup_dir")
+        raw_max_total = data.get("max_total_mb")
+        return cls(
+            enabled=bool(data.get("enabled", True)),
+            milestone_on_phase_end=bool(data.get("milestone_on_phase_end", True)),
+            periodic_enabled=bool(data.get("periodic_enabled", True)),
+            periodic_interval_value=int(data.get("periodic_interval_value", 30)),
+            periodic_interval_unit=str(data.get("periodic_interval_unit", "minutes")),
+            storage_mode=str(data.get("storage_mode", "lapo_data")),
+            custom_backup_dir=Path(raw_custom) if raw_custom else None,
+            max_periodic_per_phase=int(data.get("max_periodic_per_phase", 20)),
+            disk_warning_mb=int(data.get("disk_warning_mb", 1024)),
+            max_total_mb=int(raw_max_total) if raw_max_total is not None else None,
+            exclude_patterns=list(data.get("exclude_patterns", DEFAULT_BACKUP_EXCLUDES)),
+        )
+
+
+@dataclass
+class UserSettings:
+    """
+    User-wide preferences (UI theme, font, default endpoint/proxy, default terminal & backup
+    policies). Strictly separated from per-project settings and never persists secrets/API keys.
+    """
+
+    theme: str = "dark"
+    font_size: int = 10
+    last_api_url: str = DEFAULT_API_BASE_URL
+    last_workspace: str = ""
+    last_skills: str = ""
+    last_primary_proxy: Optional[str] = None
+    last_fallback_proxy: Optional[str] = None
+    last_route_api_via_proxy: bool = False
+    default_terminal: TerminalConfig = field(default_factory=TerminalConfig)
+    default_backup: BackupConfig = field(default_factory=BackupConfig)
+
+    def __post_init__(self) -> None:
+        self.theme = "light" if str(self.theme).strip().lower() == "light" else "dark"
+        self.font_size = max(8, min(24, int(self.font_size)))
+        self.last_api_url = normalize_api_base_url(self.last_api_url or DEFAULT_API_BASE_URL)
+        self.last_workspace = str(self.last_workspace or "").strip()
+        self.last_skills = str(self.last_skills or "").strip()
+        self.last_primary_proxy = normalize_proxy_url(self.last_primary_proxy)
+        self.last_fallback_proxy = normalize_proxy_url(self.last_fallback_proxy)
+        self.last_route_api_via_proxy = bool(self.last_route_api_via_proxy)
+
+    def to_safe_dict(self) -> Dict[str, Any]:
+        return {
+            "schema_version": 1,
+            "theme": self.theme,
+            "font_size": self.font_size,
+            "last_api_url": self.last_api_url,
+            "last_workspace": self.last_workspace,
+            "last_skills": self.last_skills,
+            "last_primary_proxy": self.last_primary_proxy,
+            "last_fallback_proxy": self.last_fallback_proxy,
+            "last_route_api_via_proxy": self.last_route_api_via_proxy,
+            "default_terminal": self.default_terminal.to_dict(),
+            "default_backup": self.default_backup.to_dict(),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Optional[Dict[str, Any]]) -> "UserSettings":
+        if not isinstance(data, dict):
+            return cls()
+        # Defensive fallback for malformed saved files
+        try:
+            term = TerminalConfig.from_dict(data.get("default_terminal"))
+        except ValueError:
+            term = TerminalConfig()
+        try:
+            bkp = BackupConfig.from_dict(data.get("default_backup"))
+        except ValueError:
+            bkp = BackupConfig()
+        return cls(
+            theme=str(data.get("theme", "dark")),
+            font_size=int(data.get("font_size", 10)),
+            last_api_url=str(data.get("last_api_url") or DEFAULT_API_BASE_URL),
+            last_workspace=str(data.get("last_workspace") or ""),
+            last_skills=str(data.get("last_skills") or ""),
+            last_primary_proxy=data.get("last_primary_proxy"),
+            last_fallback_proxy=data.get("last_fallback_proxy"),
+            last_route_api_via_proxy=bool(data.get("last_route_api_via_proxy", False)),
+            default_terminal=term,
+            default_backup=bkp,
+        )
+
+
+def load_user_settings(path: Optional[Path] = None) -> UserSettings:
+    """
+    Load global UserSettings. If the new settings file does not exist yet,
+    migrates cleanly from legacy `~/.lapo_ui_prefs.json` when available.
+    """
+    target = path or get_user_settings_path()
+    raw = read_json_safe(target)
+    if isinstance(raw, dict):
+        return UserSettings.from_dict(raw)
+
+    if path is None and LEGACY_UI_PREFS_FILE.is_file():
+        legacy = read_json_safe(LEGACY_UI_PREFS_FILE)
+        if isinstance(legacy, dict):
+            return UserSettings.from_dict(legacy)
+
+    return UserSettings()
+
+
+def save_user_settings(settings: UserSettings, path: Optional[Path] = None) -> Path:
+    """Atomically save global UserSettings without persisting secrets or API keys."""
+    target = path or get_user_settings_path()
+    safe = {
+        k: v
+        for k, v in settings.to_safe_dict().items()
+        if "key" not in k.lower() and "secret" not in k.lower()
+    }
+    atomic_write_json(target, safe)
+    return target
+
+
 @dataclass
 class RuntimeConfig:
-    """Complete dynamic configuration shared by CLI and Desktop GUI."""
+    """Complete dynamic project configuration shared by CLI and Desktop GUI."""
 
     workspace_dir: Path
     api_base_url: str = DEFAULT_API_BASE_URL
@@ -295,6 +672,10 @@ class RuntimeConfig:
     max_file_size_bytes: int = 5 * 1024 * 1024  # 5 MB
     live_request_poll_s: float = 1.0
 
+    # v1.3.0 structured Terminal & Backup/Rollback policies (shared GUI/CLI source of truth)
+    terminal: TerminalConfig = field(default_factory=TerminalConfig)
+    backup: BackupConfig = field(default_factory=BackupConfig)
+
     def __post_init__(self) -> None:
         self.workspace_dir = Path(self.workspace_dir).expanduser().resolve()
         if self.skills_dir is not None and str(self.skills_dir).strip():
@@ -306,6 +687,17 @@ class RuntimeConfig:
         self.context_setting = parse_context_size(self.context_setting)
         self.primary_proxy = normalize_proxy_url(self.primary_proxy)
         self.fallback_proxy = normalize_proxy_url(self.fallback_proxy)
+
+        if isinstance(self.terminal, dict):
+            self.terminal = TerminalConfig.from_dict(self.terminal)
+        if isinstance(self.backup, dict):
+            self.backup = BackupConfig.from_dict(self.backup)
+
+        # Keep legacy boolean flag synchronized with structured terminal.locked_file_policy
+        if not self.auto_restore_locked_on_terminal and self.terminal.locked_file_policy == "auto_restore":
+            self.terminal.locked_file_policy = "warn_only"
+        elif self.terminal.locked_file_policy != "auto_restore":
+            self.auto_restore_locked_on_terminal = False
 
         if self.tool_protocol not in SUPPORTED_TOOL_PROTOCOLS:
             raise ValueError(
@@ -341,6 +733,10 @@ class RuntimeConfig:
         return self.workspace_dir / ".orchestrator"
 
     @property
+    def project_settings_file(self) -> Path:
+        return self.orchestrator_dir / "project_settings.json"
+
+    @property
     def state_file(self) -> Path:
         return self.orchestrator_dir / "state.json"
 
@@ -370,7 +766,13 @@ class RuntimeConfig:
 
     @property
     def backups_dir(self) -> Path:
+        """Per-file workspace backups used by WorkspaceTools and Shrink Guard."""
         return self.orchestrator_dir / "backups"
+
+    @property
+    def snapshot_backups_root(self) -> Path:
+        """Root directory for Phase Milestones and Periodic Snapshots."""
+        return self.backup.resolve_backup_root(self.workspace_dir)
 
     @property
     def requests_audit_dir(self) -> Path:
@@ -394,6 +796,19 @@ class RuntimeConfig:
             self.logs_dir,
         ):
             d.mkdir(parents=True, exist_ok=True)
+
+    def save_project_settings(self) -> Path:
+        """Persist per-project configuration (without secrets) into `.orchestrator/project_settings.json`."""
+        self.orchestrator_dir.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(self.project_settings_file, self.to_safe_dict())
+        return self.project_settings_file
+
+    @staticmethod
+    def load_project_settings(workspace_dir: Path) -> Optional[Dict[str, Any]]:
+        """Read saved `.orchestrator/project_settings.json` for a workspace if present."""
+        path = Path(workspace_dir).expanduser().resolve() / ".orchestrator" / "project_settings.json"
+        raw = read_json_safe(path)
+        return raw if isinstance(raw, dict) else None
 
     def to_safe_dict(self) -> Dict[str, Any]:
         return {
@@ -431,6 +846,8 @@ class RuntimeConfig:
             "fallback_proxy": self.fallback_proxy,
             "route_api_via_proxy": self.route_api_via_proxy,
             "allowed_commands": list(self.allowed_commands),
+            "terminal": self.terminal.to_dict(),
+            "backup": self.backup.to_dict(),
         }
 
     @classmethod
@@ -446,6 +863,26 @@ class RuntimeConfig:
             or os.environ.get("LAPO_API_KEY")
             or os.environ.get("STRATA_API_KEY")
             or DEFAULT_API_KEY
+        )
+
+        term_raw = data.get("terminal")
+        terminal = (
+            term_raw
+            if isinstance(term_raw, TerminalConfig)
+            else TerminalConfig.from_dict(term_raw if isinstance(term_raw, dict) else None)
+        )
+        if "auto_restore_locked_on_terminal" in data:
+            auto_restore = bool(data["auto_restore_locked_on_terminal"])
+            if not auto_restore and not (isinstance(term_raw, dict) and "locked_file_policy" in term_raw):
+                terminal.locked_file_policy = "warn_only"
+        else:
+            auto_restore = terminal.locked_file_policy == "auto_restore"
+
+        backup_raw = data.get("backup")
+        backup = (
+            backup_raw
+            if isinstance(backup_raw, BackupConfig)
+            else BackupConfig.from_dict(backup_raw if isinstance(backup_raw, dict) else None)
         )
 
         return cls(
@@ -486,7 +923,7 @@ class RuntimeConfig:
                 if "max_read_probe_streak" in data and data["max_read_probe_streak"] is not None
                 else (None if "max_read_probe_streak" in data else 6)
             ),
-            auto_restore_locked_on_terminal=bool(data.get("auto_restore_locked_on_terminal", True)),
+            auto_restore_locked_on_terminal=auto_restore,
             temperature=float(data.get("temperature", 0.15)),
             tool_protocol=str(data.get("tool_protocol", "auto")),
             connect_timeout_s=int(data.get("connect_timeout_s", 30)),
@@ -499,4 +936,6 @@ class RuntimeConfig:
             allowed_commands=list(data.get("allowed_commands", [])),
             max_file_size_bytes=int(data.get("max_file_size_bytes", 5 * 1024 * 1024)),
             live_request_poll_s=float(data.get("live_request_poll_s", 1.0)),
+            terminal=terminal,
+            backup=backup,
         )

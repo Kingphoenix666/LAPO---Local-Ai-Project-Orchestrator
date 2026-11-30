@@ -79,7 +79,7 @@ def read_json_safe(path: Path, default: Any = None) -> Any:
     if not path.is_file() or path.stat().st_size == 0:
         return default
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8-sig"))
     except Exception:
         return default
 

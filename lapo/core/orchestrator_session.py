@@ -1,0 +1,184 @@
+"""
+Session lifecycle helpers for `ProjectOrchestrator`:
+fresh phase handoff construction, crash-resume message preparation, live request
+injection, in-stream compaction arming, and final session report generation.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+from lapo.config import format_token_count
+from lapo.core.compaction_manager import (
+    build_in_stream_compaction_signal,
+    build_workspace_ast_map,
+)
+from lapo.events import EventType
+from lapo.models import utc_now_iso
+
+
+def build_fresh_phase_messages(
+    orch: Any,
+    continuation_report: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    active = orch.phase_manager.get_active_phase()
+    machine_state = orch.verification_manager.build_machine_verified_snapshot()
+    if getattr(orch.config, "inject_ast_map_on_compaction", True):
+        locked_paths = {d["path"] for d in orch.lock_manager.list_locks_dicts() if d.get("path")}
+        ast_map = build_workspace_ast_map(orch.config.workspace_dir, locked_paths=locked_paths)
+        if ast_map:
+            machine_state["python_ast_map"] = ast_map
+    pending_dicts = [r.to_dict() for r in orch.live_request_manager.pop_undelivered_for_phase(active.id)]
+
+    handoff = orch.phase_manager.build_phase_handoff_message(
+        machine_state=machine_state,
+        locked_files=orch.lock_manager.list_locks_dicts(),
+        pending_requests=pending_dicts,
+        repair_queue=orch.lock_manager.list_repair_queue_dicts(),
+        continuation_report=continuation_report,
+    )
+    handoff = (
+        handoff.rstrip()
+        + "\n\n[ACTIVE TASK — START IMMEDIATELY]\n"
+        + f"You are actively executing Phase {active.id}: '{active.name}'. "
+        + "Do NOT pause or wait for another user prompt — begin executing workspace tools for this phase immediately."
+    )
+    msgs = [
+        {"role": "system", "content": orch._system_prompt},
+        {"role": "user", "content": handoff},
+    ]
+
+    plan = orch.phase_manager.plan
+    assert plan is not None
+    orch.recovery_manager.save_state(
+        {
+            "timestamp": utc_now_iso(),
+            "plan_id": plan.plan_id,
+            "active_phase_id": active.id,
+            "active_phase_name": active.name,
+            "machine_verified": machine_state,
+            "continuation_report": continuation_report or {},
+        }
+    )
+    orch.recovery_manager.save_journal(msgs)
+    orch.context_manager.reset_tracking()
+    return msgs
+
+
+def init_session_messages(orch: Any, resume: bool) -> None:
+    saved_journal = orch.recovery_manager.load_journal() if resume else None
+    if saved_journal is None:
+        orch._messages = orch._build_fresh_phase_messages()
+        return
+
+    orch._messages = saved_journal
+    active = orch.phase_manager.get_active_phase()
+    orch.lock_manager.reset_session_reads()
+    orch.live_request_manager.reset_delivery_flags_for_phase(active.id)
+    handoff = orch.phase_manager.build_phase_handoff_message(
+        machine_state=orch.verification_manager.build_machine_verified_snapshot(),
+        locked_files=orch.lock_manager.list_locks_dicts(),
+        pending_requests=[r.to_dict() for r in orch.live_request_manager.pop_undelivered_for_phase(active.id)],
+        repair_queue=orch.lock_manager.list_repair_queue_dicts(),
+    )
+    resume_block = (
+        f"[SESSION RESUMED]\n{handoff}\n\n"
+        f"[ACTIVE TASK — RESUME IMMEDIATELY]\n"
+        f"You are actively executing Phase {active.id}: '{active.name}'. "
+        "Do NOT pause or wait for another user prompt — resume tool execution immediately."
+    )
+    if orch._messages and orch._messages[-1].get("role") == "user":
+        orch._messages[-1]["content"] = (orch._messages[-1].get("content") or "").rstrip() + "\n\n" + resume_block
+    else:
+        orch._messages.append({"role": "user", "content": resume_block})
+    orch.recovery_manager.save_journal(orch._messages)
+    orch.events.emit(
+        EventType.LOG,
+        f"[ORCHESTRATOR] Resumed session on Phase {active.id}: {active.name} ({len(orch._messages)} messages).",
+        level="success",
+    )
+
+
+def inject_live_requests_if_any(orch: Any, messages: List[Dict[str, Any]]) -> None:
+    active = orch.phase_manager.get_active_phase()
+    incoming = orch.live_request_manager.pop_undelivered_for_phase(active.id)
+    if not incoming:
+        return
+    lines = [
+        "========================================================================",
+        f"[LIVE USER REQUEST(S) FOR ACTIVE PHASE {active.id}]",
+        "Address these instructions before calling `complete_phase`, and include each "
+        "`request_id` in `resolved_request_ids`:",
+    ]
+    for req in incoming:
+        lines.append(f"- request_id: `{req.request_id}` | prompt: {req.prompt}")
+    lines.append("========================================================================")
+    messages.append({"role": "user", "content": "\n".join(lines)})
+    orch.recovery_manager.save_journal(messages)
+
+
+def arm_in_stream_compaction(orch: Any, active_tokens: int, origin: str) -> None:
+    active_phase = orch.phase_manager.get_active_phase()
+    trigger = orch.context_manager.compaction_trigger
+    pct = (active_tokens / float(max(1, trigger))) * 100.0
+    signal = build_in_stream_compaction_signal(active_phase, active_tokens, trigger)
+
+    orch.tools.compaction_lock = True
+    orch.tools.compaction_signal_text = signal
+
+    if orch._messages and orch._messages[-1].get("role") in ("tool", "user"):
+        orch._messages[-1]["content"] = (orch._messages[-1].get("content") or "") + signal
+    else:
+        orch._messages.append({"role": "user", "content": signal})
+
+    orch.events.emit(
+        EventType.COMPACTION_STARTED,
+        (
+            "====================================================================\n"
+            f"[ORCHESTRATOR] >>> IN-STREAM COMPACTION TRIGGERED ({origin})!\n"
+            f"Active Context: {format_token_count(active_tokens)} >= Trigger "
+            f"{format_token_count(trigger)} ({pct:.1f}%).\n"
+            f"Tools LOCKED. Requesting continuation summary JSON from model before resetting context to 0 "
+            f"(staying in Phase {active_phase.id}: {active_phase.name})...\n"
+            "===================================================================="
+        ),
+        data={"active_tokens": active_tokens, "trigger_tokens": trigger, "phase_id": active_phase.id},
+        level="warning",
+    )
+
+
+def finalize_session_reports(orch: Any) -> Dict[str, Any]:
+    orch.usage_ledger.record_strata_metrics_end(orch.adapter.fetch_strata_metrics())
+    assert orch.phase_manager.plan is not None
+    json_path, md_path, report_obj, md_text = orch.usage_ledger.generate_final_reports(
+        plan=orch.phase_manager.plan,
+        locked_files=orch.lock_manager.list_locks_dicts(),
+        live_requests=orch.live_request_manager.list_all_dicts(),
+    )
+
+    unload_result: Optional[Dict[str, Any]] = None
+    if orch._project_finished and orch.final_review_callback is not None:
+        approved, should_unload = orch.final_review_callback(report_obj, md_text)
+        if approved and should_unload:
+            ok, msg = orch.adapter.unload_model()
+            unload_result = {"confirmed": ok, "message": msg}
+            orch.events.emit(EventType.LOG, f"[UNLOAD] {msg}", level="success" if ok else "warning")
+
+    outcome = {
+        "finished": orch._project_finished,
+        "stopped": orch._stop_event.is_set(),
+        "report_json_path": str(json_path),
+        "report_md_path": str(md_path),
+        "report": report_obj,
+        "report_markdown": md_text,
+        "unload_result": unload_result,
+    }
+    orch.events.emit(
+        EventType.SESSION_COMPLETED,
+        "All phases completed! Final report generated."
+        if orch._project_finished
+        else "Session paused/stopped. State saved for resume.",
+        data=outcome,
+        level="success" if orch._project_finished else "warning",
+    )
+    return outcome

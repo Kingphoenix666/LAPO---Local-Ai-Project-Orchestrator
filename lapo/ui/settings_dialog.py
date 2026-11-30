@@ -1,0 +1,786 @@
+"""
+Tabbed Settings Dialog (`ttk.Notebook`) for LAPO.
+Supports both idle full configuration and Live Mid-Run Mode (hot-reloading proxies,
+timeouts, terminal profile, and backup schedule without stopping execution).
+"""
+from __future__ import annotations
+import threading
+import tkinter as tk
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+from typing import Any, Callable, Dict, List, Optional
+from lapo.config import (
+    DEFAULT_BACKUP_EXCLUDES,
+    STRATA_HOTROD_PROFILES,
+    SUPPORTED_BACKUP_STORAGE_MODES,
+    SUPPORTED_BACKUP_UNITS,
+    SUPPORTED_LOCKED_FILE_POLICIES,
+    SUPPORTED_TERMINAL_PROFILES,
+    SUPPORTED_TERMINAL_SHELLS,
+    SUPPORTED_TOOL_PROTOCOLS,
+    BackupConfig,
+    RuntimeConfig,
+    TerminalConfig,
+    normalize_proxy_url,
+    probe_proxy_tcp,
+)
+from lapo.ui.theme_manager import ThemeManager
+CONTEXT_PRESETS = ("auto", "32K", "64K", "128K", "256K", "512K", "1M")
+class SettingsDialog(tk.Toplevel):
+    """
+    Modal tabbed settings window:
+    - Tab 1: General & Engine (Context, HotRod, Watchdog, Budgets, Proxy Routing)
+    - Tab 2: Terminal & Security (Profiles, Shell, Timeout, Locked-File Policy, Allowlist)
+    - Tab 3: Backup & Rollback (Phase Milestones, Periodic Interval, Storage Path, Retention)
+    """
+    def __init__(
+        self,
+        parent: tk.Misc,
+        theme_manager: ThemeManager,
+        initial_state: Dict[str, Any],
+        workspace_dir: Optional[Path] = None,
+        initial_tab: int = 0,
+        on_open_rollback: Optional[Callable[[], None]] = None,
+        running_mode: bool = False,
+    ) -> None:
+        super().__init__(parent)
+        self.theme = theme_manager
+        self.workspace_dir = workspace_dir
+        self._on_open_rollback = on_open_rollback
+        self.running_mode = bool(running_mode)
+        self.result: Optional[Dict[str, Any]] = None
+        self.title("LAPO Settings (Live Mid-Run Mode)" if self.running_mode else "LAPO Settings")
+        self.theme.style_toplevel(self)
+        # Do NOT call transient(parent) so native Windows Maximize button stays enabled
+        self.grab_set()
+        width, height = 820, 660
+        self.minsize(720, 560)
+        self._center_on_parent(parent, width, height)
+        self._init_variables(initial_state)
+        self._build_ui(initial_tab=initial_tab)
+        self._refresh_terminal_state()
+        self._refresh_backup_state()
+        self.bind("<Escape>", lambda _e: self._on_cancel())
+        self.protocol("WM_DELETE_WINDOW", self._on_cancel)
+    def _center_on_parent(self, parent: tk.Misc, width: int, height: int) -> None:
+        try:
+            parent.update_idletasks()
+            px = parent.winfo_rootx()
+            py = parent.winfo_rooty()
+            pw = parent.winfo_width()
+            ph = parent.winfo_height()
+            x = max(20, px + (pw - width) // 2)
+            y = max(20, py + (ph - height) // 2)
+        except Exception:
+            x, y = 80, 60
+        self.geometry(f"{width}x{height}+{x}+{y}")
+    def _init_variables(self, state: Dict[str, Any]) -> None:
+        # --- Tab 1: General & Engine ---
+        self.var_profile = tk.StringVar(value=str(state.get("profile", "custom")))
+        self.var_context = tk.StringVar(value=str(state.get("context_setting", "auto")))
+        raw_pct = float(state.get("compaction_threshold_pct", 0.75))
+        pct_display = int(round(raw_pct * 100)) if raw_pct <= 1.0 else int(round(raw_pct))
+        self.var_compaction_pct = tk.StringVar(value=str(pct_display))
+        self.var_max_gen = tk.StringVar(value=str(state.get("max_gen_tokens", 32768)))
+        self.var_temperature = tk.StringVar(value=str(state.get("temperature", 0.15)))
+        self.var_read_timeout = tk.StringVar(value=str(state.get("read_timeout_s", 5400)))
+        self.var_tool_protocol = tk.StringVar(value=str(state.get("tool_protocol", "auto")))
+        self.var_thought_watchdog = tk.BooleanVar(value=bool(state.get("thought_watchdog_enabled", True)))
+        self.var_watchdog_chars = tk.StringVar(value=str(state.get("thought_watchdog_max_chars", 32000)))
+        self.var_max_compaction_chars = tk.StringVar(value=str(state.get("max_compaction_summary_chars", 4000)))
+        self.var_strip_reasoning = tk.BooleanVar(value=bool(state.get("strip_history_reasoning", True)))
+        self.var_compact_writes = tk.BooleanVar(value=bool(state.get("compact_history_file_writes", True)))
+        self.var_inject_ast_map = tk.BooleanVar(value=bool(state.get("inject_ast_map_on_compaction", True)))
+        self.var_strata_telemetry = tk.BooleanVar(value=bool(state.get("strata_telemetry_enabled", True)))
+        self.var_unattended_auto_verify = tk.BooleanVar(value=bool(state.get("unattended_auto_verify", True)))
+        self.var_auto_install_deps = tk.BooleanVar(value=bool(state.get("auto_install_deps", True)))
+        self.var_max_turns = tk.StringVar(value=str(state.get("max_turns", 5000)))
+        self.var_max_elapsed = tk.StringVar(
+            value="" if state.get("max_elapsed_seconds") is None else str(state["max_elapsed_seconds"])
+        )
+        self.var_max_errors = tk.StringVar(
+            value="" if state.get("max_errors") is None else str(state["max_errors"])
+        )
+        self.var_max_same_file_edits = tk.StringVar(
+            value="0" if state.get("max_same_file_edits") is None else str(state.get("max_same_file_edits", 4))
+        )
+        self.var_max_read_probe_streak = tk.StringVar(
+            value="0" if state.get("max_read_probe_streak") is None else str(state.get("max_read_probe_streak", 6))
+        )
+        self.var_primary_proxy = tk.StringVar(value=str(state.get("primary_proxy") or ""))
+        self.var_fallback_proxy = tk.StringVar(value=str(state.get("fallback_proxy") or ""))
+        self.var_route_api_via_proxy = tk.BooleanVar(value=bool(state.get("route_api_via_proxy", False)))
+        self.var_proxy_status = tk.StringVar(value="Direct or configured proxy")
+        # --- Tab 2: Terminal & Security ---
+        term_raw = state.get("terminal")
+        term = term_raw if isinstance(term_raw, TerminalConfig) else TerminalConfig.from_dict(
+            term_raw if isinstance(term_raw, dict) else None
+        )
+        self.var_term_profile = tk.StringVar(value=term.profile)
+        self.var_term_trusted_ack = tk.BooleanVar(value=term.trusted_full_access_acknowledged)
+        self.var_term_shell = tk.StringVar(value=term.shell)
+        self.var_term_timeout = tk.StringVar(value=str(term.command_timeout_s))
+        self.var_term_redact = tk.BooleanVar(value=term.redact_secrets)
+        self.var_term_locked_policy = tk.StringVar(value=term.locked_file_policy)
+        self._initial_allowed_commands: List[str] = list(state.get("allowed_commands") or [])
+        # --- Tab 3: Backup & Rollback ---
+        bkp_raw = state.get("backup")
+        bkp = bkp_raw if isinstance(bkp_raw, BackupConfig) else BackupConfig.from_dict(
+            bkp_raw if isinstance(bkp_raw, dict) else None
+        )
+        self.var_bkp_enabled = tk.BooleanVar(value=bkp.enabled)
+        self.var_bkp_milestone = tk.BooleanVar(value=bkp.milestone_on_phase_end)
+        self.var_bkp_periodic = tk.BooleanVar(value=bkp.periodic_enabled)
+        self.var_bkp_interval_val = tk.StringVar(value=str(bkp.periodic_interval_value))
+        self.var_bkp_interval_unit = tk.StringVar(value=bkp.periodic_interval_unit)
+        self.var_bkp_storage = tk.StringVar(value=bkp.storage_mode)
+        self.var_bkp_custom_dir = tk.StringVar(value=str(bkp.custom_backup_dir) if bkp.custom_backup_dir else "")
+        self.var_bkp_max_periodic = tk.StringVar(value=str(bkp.max_periodic_per_phase))
+        self.var_bkp_disk_warn = tk.StringVar(value=str(bkp.disk_warning_mb))
+        self.var_bkp_max_total = tk.StringVar(value="" if bkp.max_total_mb is None else str(bkp.max_total_mb))
+        self.var_bkp_excludes = tk.StringVar(value=", ".join(bkp.exclude_patterns))
+        self.var_bkp_path_preview = tk.StringVar(value="")
+        self.var_save_project_file = tk.BooleanVar(value=bool(self.workspace_dir))
+        self.var_save_user_defaults = tk.BooleanVar(value=False)
+    def _build_ui(self, initial_tab: int = 0) -> None:
+        footer = ttk.Frame(self, padding=(12, 8, 12, 10))
+        footer.pack(side="bottom", fill="x")
+        ttk.Separator(self, orient="horizontal").pack(side="bottom", fill="x")
+        footer_opts = ttk.Frame(footer)
+        footer_opts.pack(side="left", fill="x", expand=True)
+        chk_proj = ttk.Checkbutton(
+            footer_opts,
+            text="Save to project (.orchestrator/project_settings.json)",
+            variable=self.var_save_project_file,
+            style="Bg.TCheckbutton",
+        )
+        chk_proj.pack(anchor="w")
+        if not self.workspace_dir:
+            chk_proj.configure(state="disabled")
+        ttk.Checkbutton(
+            footer_opts,
+            text="Also save Terminal & Backup policies as global User Defaults",
+            variable=self.var_save_user_defaults,
+            style="Bg.TCheckbutton",
+        ).pack(anchor="w")
+        footer_btns = ttk.Frame(footer)
+        footer_btns.pack(side="right")
+        self.btn_reset_tab = ttk.Button(
+            footer_btns,
+            text="Reset Tab Defaults",
+            command=self._reset_current_tab,
+            state="disabled" if self.running_mode else "normal",
+        )
+        self.btn_reset_tab.pack(side="left", padx=(0, 6))
+        ttk.Button(footer_btns, text="Cancel", command=self._on_cancel).pack(side="left", padx=(0, 6))
+        save_lbl = "Apply Live & Save" if self.running_mode else "Apply & Save"
+        ttk.Button(footer_btns, text=save_lbl, style="Accent.TButton", command=self._on_save).pack(side="left")
+        header = ttk.Frame(self, padding=(12, 10, 12, 4))
+        header.pack(side="top", fill="x")
+        title_txt = "LAPO Configuration (Live Mid-Run Hot-Reload)" if self.running_mode else "LAPO Configuration"
+        ttk.Label(header, text=title_txt, style="Title.TLabel").pack(side="left")
+        ws_text = f"Workspace: {self.workspace_dir}" if self.workspace_dir else "Workspace: (not selected yet)"
+        ttk.Label(header, text=ws_text, style="BgMuted.TLabel").pack(side="right")
+        self.notebook = ttk.Notebook(self)
+        self.notebook.pack(fill="both", expand=True, padx=12, pady=(4, 6))
+        tab_general = ttk.Frame(self.notebook, style="Panel.TFrame", padding=10)
+        tab_terminal = ttk.Frame(self.notebook, style="Panel.TFrame", padding=10)
+        tab_backup = ttk.Frame(self.notebook, style="Panel.TFrame", padding=10)
+        self.notebook.add(tab_general, text="  General & Engine  ")
+        self.notebook.add(tab_terminal, text="  Terminal & Security  ")
+        self.notebook.add(tab_backup, text="  Backup & Rollback  ")
+        self._build_general_tab(tab_general)
+        self._build_terminal_tab(tab_terminal)
+        self._build_backup_tab(tab_backup)
+        if self.running_mode:
+            self._apply_running_mode_locks()
+        safe_idx = max(0, min(2, int(initial_tab)))
+        self.notebook.select(safe_idx)
+    # ------------------------------------------------------------------
+    # Tab 1: General & Engine
+    # ------------------------------------------------------------------
+    def _build_general_tab(self, parent: ttk.Frame) -> None:
+        f_ctx = ttk.LabelFrame(parent, text=" Context, Generation & Strata-HotRod Profile ", padding=8)
+        f_ctx.pack(fill="x", pady=(0, 8))
+        r0 = ttk.Frame(f_ctx, style="Panel.TFrame")
+        r0.pack(fill="x", pady=(0, 6))
+        ttk.Label(r0, text="HotRod Profile:").pack(side="left")
+        self.combo_prof = ttk.Combobox(
+            r0,
+            textvariable=self.var_profile,
+            values=["custom"] + sorted(STRATA_HOTROD_PROFILES.keys()),
+            state="readonly",
+            width=26,
+        )
+        self.combo_prof.pack(side="left", padx=(6, 12))
+        self.combo_prof.bind("<<ComboboxSelected>>", self._on_profile_selected)
+        ttk.Label(r0, text="Tool Protocol:").pack(side="left")
+        self.combo_tool_protocol = ttk.Combobox(
+            r0,
+            textvariable=self.var_tool_protocol,
+            values=SUPPORTED_TOOL_PROTOCOLS,
+            state="readonly",
+            width=10,
+        )
+        self.combo_tool_protocol.pack(side="left", padx=(6, 12))
+        ttk.Label(r0, text="Temp:").pack(side="left")
+        self.entry_temp = ttk.Entry(r0, textvariable=self.var_temperature, width=6)
+        self.entry_temp.pack(side="left", padx=(4, 0))
+        r1 = ttk.Frame(f_ctx, style="Panel.TFrame")
+        r1.pack(fill="x")
+        ttk.Label(r1, text="Context:").pack(side="left")
+        self.combo_context = ttk.Combobox(r1, textvariable=self.var_context, values=CONTEXT_PRESETS, width=8)
+        self.combo_context.pack(side="left", padx=(4, 10))
+        ttk.Label(r1, text="Compact %:").pack(side="left")
+        self.entry_compaction_pct = ttk.Entry(r1, textvariable=self.var_compaction_pct, width=5)
+        self.entry_compaction_pct.pack(side="left", padx=(4, 10))
+        ttk.Label(r1, text="MaxGen:").pack(side="left")
+        self.entry_max_gen = ttk.Entry(r1, textvariable=self.var_max_gen, width=7)
+        self.entry_max_gen.pack(side="left", padx=(4, 10))
+        ttk.Label(r1, text="Read Timeout (s):").pack(side="left")
+        ttk.Entry(r1, textvariable=self.var_read_timeout, width=7).pack(side="left", padx=(4, 0))
+        f_hyg = ttk.LabelFrame(parent, text=" Cache Hygiene, Watchdog & Execution Budgets ", padding=8)
+        f_hyg.pack(fill="x", pady=(0, 8))
+        h0 = ttk.Frame(f_hyg, style="Panel.TFrame")
+        h0.pack(fill="x", pady=(0, 6))
+        ttk.Checkbutton(h0, text="Strip History Reasoning", variable=self.var_strip_reasoning).pack(side="left", padx=(0, 14))
+        ttk.Checkbutton(h0, text="Compact File Writes", variable=self.var_compact_writes).pack(side="left", padx=(0, 14))
+        ttk.Checkbutton(h0, text="Inject AST Map on Compaction", variable=self.var_inject_ast_map).pack(side="left", padx=(0, 14))
+        ttk.Checkbutton(h0, text="Strata Telemetry", variable=self.var_strata_telemetry).pack(side="left")
+        h1 = ttk.Frame(f_hyg, style="Panel.TFrame")
+        h1.pack(fill="x", pady=(0, 6))
+        ttk.Checkbutton(h1, text="Thought Watchdog", variable=self.var_thought_watchdog).pack(side="left", padx=(0, 6))
+        ttk.Label(h1, text="Max Chars:").pack(side="left")
+        ttk.Entry(h1, textvariable=self.var_watchdog_chars, width=8).pack(side="left", padx=(4, 14))
+        ttk.Label(h1, text="Compaction Summary Cap:").pack(side="left")
+        ttk.Entry(h1, textvariable=self.var_max_compaction_chars, width=7).pack(side="left", padx=(4, 0))
+        h2 = ttk.Frame(f_hyg, style="Panel.TFrame")
+        h2.pack(fill="x", pady=(0, 6))
+        ttk.Checkbutton(h2, text="Auto-Verify (Unattended)", variable=self.var_unattended_auto_verify).pack(side="left", padx=(0, 16))
+        ttk.Checkbutton(h2, text="Auto-Install Node Deps (npm pre-flight)", variable=self.var_auto_install_deps).pack(side="left")
+        h3 = ttk.Frame(f_hyg, style="Panel.TFrame")
+        h3.pack(fill="x")
+        ttk.Label(h3, text="Max Turns:").pack(side="left")
+        ttk.Entry(h3, textvariable=self.var_max_turns, width=6).pack(side="left", padx=(4, 10))
+        ttk.Label(h3, text="Max Secs:").pack(side="left")
+        ttk.Entry(h3, textvariable=self.var_max_elapsed, width=7).pack(side="left", padx=(4, 10))
+        ttk.Label(h3, text="Max Errors:").pack(side="left")
+        ttk.Entry(h3, textvariable=self.var_max_errors, width=5).pack(side="left", padx=(4, 10))
+        ttk.Label(h3, text="Same-File Edits:").pack(side="left")
+        ttk.Entry(h3, textvariable=self.var_max_same_file_edits, width=4).pack(side="left", padx=(4, 10))
+        ttk.Label(h3, text="Read-Probe Streak:").pack(side="left")
+        ttk.Entry(h3, textvariable=self.var_max_read_probe_streak, width=4).pack(side="left", padx=(4, 0))
+        f_net = ttk.LabelFrame(parent, text=" Network & Proxy Routing ", padding=8)
+        f_net.pack(fill="x")
+        n0 = ttk.Frame(f_net, style="Panel.TFrame")
+        n0.pack(fill="x", pady=(0, 6))
+        ttk.Label(n0, text="Primary Proxy:").pack(side="left")
+        ttk.Entry(n0, textvariable=self.var_primary_proxy, width=22).pack(side="left", fill="x", expand=True, padx=(4, 10))
+        ttk.Label(n0, text="Fallback Proxy:").pack(side="left")
+        ttk.Entry(n0, textvariable=self.var_fallback_proxy, width=22).pack(side="left", fill="x", expand=True, padx=(4, 8))
+        self.btn_test_proxy = ttk.Button(n0, text="Test Proxies", command=self._test_proxies_async)
+        self.btn_test_proxy.pack(side="left")
+        n1 = ttk.Frame(f_net, style="Panel.TFrame")
+        n1.pack(fill="x")
+        ttk.Checkbutton(
+            n1,
+            text="Route LLM API calls via Proxy (for remote/tunneled servers)",
+            variable=self.var_route_api_via_proxy,
+        ).pack(side="left", padx=(0, 12))
+        ttk.Label(n1, textvariable=self.var_proxy_status, style="Muted.TLabel").pack(side="left", fill="x", expand=True)
+    # ------------------------------------------------------------------
+    # Tab 2: Terminal & Security
+    # ------------------------------------------------------------------
+    def _build_terminal_tab(self, parent: ttk.Frame) -> None:
+        f_prof = ttk.LabelFrame(parent, text=" Execution Profile ", padding=8)
+        f_prof.pack(fill="x", pady=(0, 8))
+        profiles = [
+            (
+                "restricted",
+                "Restricted (Default) \u2014 Safe built-in verification prefixes + explicit allowlist below.",
+            ),
+            (
+                "approved_full_access",
+                "Approved Full Access \u2014 Real PowerShell/CMD/Bash commands; each command requires user approval.",
+            ),
+            (
+                "trusted_full_access",
+                "Trusted Full Access \u2014 Arbitrary commands without per-command prompts (explicit opt-in required).",
+            ),
+        ]
+        for val, label in profiles:
+            ttk.Radiobutton(
+                f_prof,
+                text=label,
+                value=val,
+                variable=self.var_term_profile,
+                command=self._refresh_terminal_state,
+            ).pack(anchor="w", pady=2)
+        self.lbl_term_warning = ttk.Label(
+            f_prof,
+            text=(
+                "Notice: Full Access is NOT an OS sandbox. Commands run with the privileges of the LAPO "
+                "process/user account and can install packages or modify files outside the workspace."
+            ),
+            style="Warning.TLabel",
+            wraplength=730,
+            justify="left",
+        )
+        self.lbl_term_warning.pack(anchor="w", pady=(6, 4))
+        self.chk_trusted_ack = ttk.Checkbutton(
+            f_prof,
+            text=(
+                "I explicitly accept Trusted Full Access risks for this trusted workspace "
+                "(recommended only after Prompt-Injection verification tests pass)."
+            ),
+            variable=self.var_term_trusted_ack,
+        )
+        self.chk_trusted_ack.pack(anchor="w", pady=(0, 2))
+        f_exec = ttk.LabelFrame(parent, text=" Shell, Timeouts & File Integrity ", padding=8)
+        f_exec.pack(fill="x", pady=(0, 8))
+        e0 = ttk.Frame(f_exec, style="Panel.TFrame")
+        e0.pack(fill="x", pady=(0, 6))
+        ttk.Label(e0, text="Shell:").pack(side="left")
+        ttk.Combobox(
+            e0,
+            textvariable=self.var_term_shell,
+            values=SUPPORTED_TERMINAL_SHELLS,
+            state="readonly",
+            width=12,
+        ).pack(side="left", padx=(6, 14))
+        ttk.Label(e0, text="Command Timeout (s):").pack(side="left")
+        ttk.Spinbox(
+            e0,
+            from_=5,
+            to=7200,
+            increment=30,
+            textvariable=self.var_term_timeout,
+            width=8,
+        ).pack(side="left", padx=(6, 14))
+        ttk.Label(e0, text="Locked-File Policy:").pack(side="left")
+        ttk.Combobox(
+            e0,
+            textvariable=self.var_term_locked_policy,
+            values=SUPPORTED_LOCKED_FILE_POLICIES,
+            state="readonly",
+            width=14,
+        ).pack(side="left", padx=(6, 0))
+        e1 = ttk.Frame(f_exec, style="Panel.TFrame")
+        e1.pack(fill="x")
+        ttk.Checkbutton(
+            e1,
+            text="Redact API keys, tokens, and secret env values from terminal logs & audit records",
+            variable=self.var_term_redact,
+        ).pack(side="left")
+        f_allow = ttk.LabelFrame(parent, text=" Allowed Commands (Used in Restricted Mode, one per line) ", padding=8)
+        f_allow.pack(fill="both", expand=True)
+        self.txt_allowed_commands = tk.Text(f_allow, height=5, wrap="none", font=("Consolas", 9))
+        self.theme.style_text_widget(self.txt_allowed_commands)
+        if self._initial_allowed_commands:
+            self.txt_allowed_commands.insert("1.0", "\n".join(self._initial_allowed_commands))
+        self.txt_allowed_commands.pack(fill="both", expand=True)
+    # ------------------------------------------------------------------
+    # Tab 3: Backup & Rollback
+    # ------------------------------------------------------------------
+    def _build_backup_tab(self, parent: ttk.Frame) -> None:
+        f_sched = ttk.LabelFrame(parent, text=" Snapshot Schedule & Triggers ", padding=8)
+        f_sched.pack(fill="x", pady=(0, 8))
+        ttk.Checkbutton(
+            f_sched,
+            text="Enable Project Snapshots & Phase Rollback",
+            variable=self.var_bkp_enabled,
+            command=self._refresh_backup_state,
+        ).pack(anchor="w", pady=(0, 4))
+        self.chk_bkp_milestone = ttk.Checkbutton(
+            f_sched,
+            text="Phase Milestone Snapshot at end of every phase (after Verify & Lock; never auto-deleted)",
+            variable=self.var_bkp_milestone,
+        )
+        self.chk_bkp_milestone.pack(anchor="w", pady=(0, 6))
+        p_row = ttk.Frame(f_sched, style="Panel.TFrame")
+        p_row.pack(fill="x")
+        self.chk_bkp_periodic = ttk.Checkbutton(
+            p_row,
+            text="Periodic Snapshot Interval (only when files changed; queued safely until tool/terminal ends):",
+            variable=self.var_bkp_periodic,
+            command=self._refresh_backup_state,
+        )
+        self.chk_bkp_periodic.pack(side="left", padx=(0, 8))
+        self.spin_bkp_interval = ttk.Spinbox(
+            p_row,
+            from_=1,
+            to=1440,
+            textvariable=self.var_bkp_interval_val,
+            width=6,
+        )
+        self.spin_bkp_interval.pack(side="left", padx=(0, 6))
+        self.combo_bkp_unit = ttk.Combobox(
+            p_row,
+            textvariable=self.var_bkp_interval_unit,
+            values=SUPPORTED_BACKUP_UNITS,
+            state="readonly",
+            width=9,
+        )
+        self.combo_bkp_unit.pack(side="left")
+        f_loc = ttk.LabelFrame(parent, text=" Snapshot Storage Location ", padding=8)
+        f_loc.pack(fill="x", pady=(0, 8))
+        self.rb_storage_lapo = ttk.Radiobutton(
+            f_loc,
+            text="LAPO Data Folder (outside workspace \u2014 recommended to keep build & Full Access isolated)",
+            value="lapo_data",
+            variable=self.var_bkp_storage,
+            command=self._refresh_backup_state,
+        )
+        self.rb_storage_lapo.pack(anchor="w", pady=1)
+        self.rb_storage_workspace = ttk.Radiobutton(
+            f_loc,
+            text="Inside Workspace (<workspace>/backup/ \u2014 hidden from WorkspaceTools, visible to raw shells)",
+            value="workspace",
+            variable=self.var_bkp_storage,
+            command=self._refresh_backup_state,
+        )
+        self.rb_storage_workspace.pack(anchor="w", pady=1)
+        c_row = ttk.Frame(f_loc, style="Panel.TFrame")
+        c_row.pack(fill="x", pady=(2, 4))
+        self.rb_storage_custom = ttk.Radiobutton(
+            c_row,
+            text="Custom Folder:",
+            value="custom",
+            variable=self.var_bkp_storage,
+            command=self._refresh_backup_state,
+        )
+        self.rb_storage_custom.pack(side="left", padx=(0, 6))
+        self.entry_bkp_custom = ttk.Entry(c_row, textvariable=self.var_bkp_custom_dir)
+        self.entry_bkp_custom.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.btn_bkp_browse = ttk.Button(c_row, text="Browse", command=self._browse_backup_dir)
+        self.btn_bkp_browse.pack(side="left")
+        ttk.Label(f_loc, textvariable=self.var_bkp_path_preview, style="Muted.TLabel").pack(anchor="w", pady=(2, 0))
+        f_ret = ttk.LabelFrame(parent, text=" Retention, Disk Safety & Exclusions ", padding=8)
+        f_ret.pack(fill="x", pady=(0, 8))
+        r0 = ttk.Frame(f_ret, style="Panel.TFrame")
+        r0.pack(fill="x", pady=(0, 6))
+        ttk.Label(r0, text="Max Periodic / Phase (0=\u221e):").pack(side="left")
+        self.spin_bkp_max_periodic = ttk.Spinbox(
+            r0, from_=0, to=500, textvariable=self.var_bkp_max_periodic, width=6
+        )
+        self.spin_bkp_max_periodic.pack(side="left", padx=(4, 14))
+        ttk.Label(r0, text="Disk Warning (MB):").pack(side="left")
+        self.entry_bkp_warn = ttk.Entry(r0, textvariable=self.var_bkp_disk_warn, width=7)
+        self.entry_bkp_warn.pack(side="left", padx=(4, 14))
+        ttk.Label(r0, text="Hard Size Cap (MB, opt):").pack(side="left")
+        self.entry_bkp_cap = ttk.Entry(r0, textvariable=self.var_bkp_max_total, width=7)
+        self.entry_bkp_cap.pack(side="left", padx=(4, 0))
+        r1 = ttk.Frame(f_ret, style="Panel.TFrame")
+        r1.pack(fill="x")
+        ttk.Label(r1, text="Exclude Patterns:").pack(side="left")
+        self.entry_bkp_excludes = ttk.Entry(r1, textvariable=self.var_bkp_excludes)
+        self.entry_bkp_excludes.pack(side="left", fill="x", expand=True, padx=(6, 0))
+        ttk.Label(
+            f_ret,
+            text="Note: `.orchestrator` and `backup` are always excluded automatically to prevent recursive snapshots.",
+            style="Muted.TLabel",
+        ).pack(anchor="w", pady=(4, 0))
+        if self.running_mode:
+            ttk.Label(
+                parent,
+                text="Live Mode: Schedule & retention apply immediately. Backup storage location stays locked until stopped.",
+                style="Warning.TLabel",
+            ).pack(anchor="w", pady=(2, 0))
+        self.var_bkp_custom_dir.trace_add("write", lambda *_: self._update_backup_preview())
+    # ------------------------------------------------------------------
+    # Dynamic UI helpers
+    # ------------------------------------------------------------------
+    def _apply_running_mode_locks(self) -> None:
+        """Locks structural/context settings mid-run while keeping proxies, terminal, timeouts & backup live."""
+        for w in (
+            self.combo_prof,
+            self.combo_tool_protocol,
+            self.entry_temp,
+            self.combo_context,
+            self.entry_compaction_pct,
+            self.entry_max_gen,
+            self.rb_storage_lapo,
+            self.rb_storage_workspace,
+            self.rb_storage_custom,
+            self.entry_bkp_custom,
+            self.btn_bkp_browse,
+        ):
+            try:
+                w.configure(state="disabled")
+            except Exception:
+                pass
+    def _on_profile_selected(self, _event: object = None) -> None:
+        key = self.var_profile.get().strip()
+        prof = STRATA_HOTROD_PROFILES.get(key)
+        if not prof:
+            return
+        ctx_val = int(prof["context_setting"])
+        ctx_label = f"{ctx_val // 1024}K" if (ctx_val % 1024 == 0 and ctx_val >= 1024) else str(ctx_val)
+        self.var_context.set(ctx_label)
+        self.var_max_gen.set(str(prof["max_gen_tokens"]))
+        self.var_thought_watchdog.set(True)
+        self.var_watchdog_chars.set(str(prof["thought_watchdog_max_chars"]))
+        self.var_strip_reasoning.set(True)
+        self.var_compact_writes.set(True)
+        self.var_inject_ast_map.set(True)
+    def _refresh_terminal_state(self) -> None:
+        profile = self.var_term_profile.get().strip()
+        is_trusted = profile == "trusted_full_access"
+        self.chk_trusted_ack.configure(state="normal" if is_trusted else "disabled")
+        if not is_trusted:
+            self.var_term_trusted_ack.set(False)
+        if profile == "restricted":
+            self.lbl_term_warning.configure(
+                style="Muted.TLabel",
+                text="Restricted mode allows only built-in safe verification prefixes and commands listed below.",
+            )
+        elif profile == "approved_full_access":
+            self.lbl_term_warning.configure(
+                style="Warning.TLabel",
+                text=(
+                    "Approved Full Access: Full PowerShell/CMD/Bash execution with per-command user approval. "
+                    "Not an OS sandbox \u2014 commands run with your user account privileges."
+                ),
+            )
+        else:
+            self.lbl_term_warning.configure(
+                style="Danger.TLabel",
+                text=(
+                    "Trusted Full Access: Runs arbitrary shell commands WITHOUT per-command prompts! "
+                    "Not an OS sandbox. Enable only for trusted workspaces."
+                ),
+            )
+    def _refresh_backup_state(self) -> None:
+        enabled = bool(self.var_bkp_enabled.get())
+        periodic = enabled and bool(self.var_bkp_periodic.get())
+        storage = self.var_bkp_storage.get().strip()
+        custom_active = enabled and storage == "custom" and not self.running_mode
+        state_main = "normal" if enabled else "disabled"
+        state_periodic = "normal" if periodic else "disabled"
+        state_custom = "normal" if custom_active else "disabled"
+        stor_state = "disabled" if self.running_mode else state_main
+        self.chk_bkp_milestone.configure(state=state_main)
+        self.chk_bkp_periodic.configure(state=state_main)
+        self.spin_bkp_interval.configure(state=state_periodic)
+        self.combo_bkp_unit.configure(state="readonly" if periodic else "disabled")
+        self.rb_storage_lapo.configure(state=stor_state)
+        self.rb_storage_workspace.configure(state=stor_state)
+        self.rb_storage_custom.configure(state=stor_state)
+        self.entry_bkp_custom.configure(state=state_custom)
+        self.btn_bkp_browse.configure(state=state_custom)
+        self.spin_bkp_max_periodic.configure(state=state_main)
+        self.entry_bkp_warn.configure(state=state_main)
+        self.entry_bkp_cap.configure(state=state_main)
+        self.entry_bkp_excludes.configure(state=state_main)
+        self._update_backup_preview()
+    def _update_backup_preview(self) -> None:
+        if not self.var_bkp_enabled.get():
+            self.var_bkp_path_preview.set("Snapshots disabled.")
+            return
+        ws = self.workspace_dir or Path("<workspace>")
+        mode = self.var_bkp_storage.get().strip() or "lapo_data"
+        custom_raw = self.var_bkp_custom_dir.get().strip()
+        try:
+            if mode == "custom":
+                root_preview = Path(custom_raw).expanduser() if custom_raw else Path("<select custom folder>")
+            else:
+                tmp_bkp = BackupConfig(storage_mode=mode)
+                root_preview = tmp_bkp.resolve_backup_root(ws)
+            self.var_bkp_path_preview.set(
+                f"Layout preview: {root_preview / 'phase1' / 'backup_YYYYMMDD_HHMMSS'}"
+            )
+        except Exception as err:
+            self.var_bkp_path_preview.set(f"Path preview error: {err}")
+    def _browse_backup_dir(self) -> None:
+        if self.running_mode:
+            return
+        path = filedialog.askdirectory(title="Select Custom Backup Directory", parent=self)
+        if path:
+            self.var_bkp_custom_dir.set(path)
+            self._update_backup_preview()
+    def _test_proxies_async(self) -> None:
+        p1 = normalize_proxy_url(self.var_primary_proxy.get())
+        p2 = normalize_proxy_url(self.var_fallback_proxy.get())
+        if not p1 and not p2:
+            self.var_proxy_status.set("No proxy configured (direct connection)")
+            return
+        self.btn_test_proxy.configure(state="disabled")
+        self.var_proxy_status.set("Testing proxies...")
+        def _worker() -> None:
+            parts: List[str] = []
+            if p1:
+                parts.append(f"P1 {'OK' if probe_proxy_tcp(p1, timeout=1.5) else 'FAIL'}")
+            if p2:
+                parts.append(f"P2 {'OK' if probe_proxy_tcp(p2, timeout=1.5) else 'FAIL'}")
+            summary = " | ".join(parts)
+            def _apply() -> None:
+                if not self.winfo_exists():
+                    return
+                self.btn_test_proxy.configure(state="normal")
+                self.var_proxy_status.set(summary)
+            self.after(0, _apply)
+        threading.Thread(target=_worker, name="LAPO-SettingsProxyTest", daemon=True).start()
+    def _reset_current_tab(self) -> None:
+        if self.running_mode:
+            return
+        idx = self.notebook.index(self.notebook.select())
+        if idx == 0:
+            self.var_profile.set("custom")
+            self.var_context.set("auto")
+            self.var_compaction_pct.set("75")
+            self.var_max_gen.set("32768")
+            self.var_temperature.set("0.15")
+            self.var_read_timeout.set("5400")
+            self.var_tool_protocol.set("auto")
+            self.var_thought_watchdog.set(True)
+            self.var_watchdog_chars.set("32000")
+            self.var_max_compaction_chars.set("4000")
+            self.var_strip_reasoning.set(True)
+            self.var_compact_writes.set(True)
+            self.var_inject_ast_map.set(True)
+            self.var_strata_telemetry.set(True)
+            self.var_unattended_auto_verify.set(True)
+            self.var_auto_install_deps.set(True)
+            self.var_max_turns.set("5000")
+            self.var_max_elapsed.set("")
+            self.var_max_errors.set("")
+            self.var_max_same_file_edits.set("4")
+            self.var_max_read_probe_streak.set("6")
+        elif idx == 1:
+            default_term = TerminalConfig()
+            self.var_term_profile.set(default_term.profile)
+            self.var_term_trusted_ack.set(default_term.trusted_full_access_acknowledged)
+            self.var_term_shell.set(default_term.shell)
+            self.var_term_timeout.set(str(default_term.command_timeout_s))
+            self.var_term_redact.set(default_term.redact_secrets)
+            self.var_term_locked_policy.set(default_term.locked_file_policy)
+            self.txt_allowed_commands.delete("1.0", "end")
+            self._refresh_terminal_state()
+        elif idx == 2:
+            default_bkp = BackupConfig()
+            self.var_bkp_enabled.set(default_bkp.enabled)
+            self.var_bkp_milestone.set(default_bkp.milestone_on_phase_end)
+            self.var_bkp_periodic.set(default_bkp.periodic_enabled)
+            self.var_bkp_interval_val.set(str(default_bkp.periodic_interval_value))
+            self.var_bkp_interval_unit.set(default_bkp.periodic_interval_unit)
+            self.var_bkp_storage.set(default_bkp.storage_mode)
+            self.var_bkp_custom_dir.set("")
+            self.var_bkp_max_periodic.set(str(default_bkp.max_periodic_per_phase))
+            self.var_bkp_disk_warn.set(str(default_bkp.disk_warning_mb))
+            self.var_bkp_max_total.set("")
+            self.var_bkp_excludes.set(", ".join(DEFAULT_BACKUP_EXCLUDES))
+            self._refresh_backup_state()
+    def _collect_and_validate(self) -> Dict[str, Any]:
+        pct_raw = float(self.var_compaction_pct.get().strip())
+        pct_ratio = pct_raw / 100.0 if pct_raw > 1.0 else pct_raw
+        max_elapsed_raw = self.var_max_elapsed.get().strip()
+        max_elapsed = float(max_elapsed_raw) if max_elapsed_raw else None
+        max_errors_raw = self.var_max_errors.get().strip()
+        max_errors = int(max_errors_raw) if max_errors_raw else None
+        same_edits_raw = self.var_max_same_file_edits.get().strip()
+        same_edits = int(same_edits_raw) if same_edits_raw else 0
+        probe_streak_raw = self.var_max_read_probe_streak.get().strip()
+        probe_streak = int(probe_streak_raw) if probe_streak_raw else 0
+        terminal_cfg = TerminalConfig(
+            profile=self.var_term_profile.get().strip(),
+            trusted_full_access_acknowledged=bool(self.var_term_trusted_ack.get()),
+            shell=self.var_term_shell.get().strip(),
+            command_timeout_s=int(self.var_term_timeout.get().strip() or "300"),
+            redact_secrets=bool(self.var_term_redact.get()),
+            locked_file_policy=self.var_term_locked_policy.get().strip(),
+        )
+        excludes_raw = self.var_bkp_excludes.get()
+        excludes = [item.strip() for item in excludes_raw.replace("\n", ",").split(",") if item.strip()]
+        max_total_raw = self.var_bkp_max_total.get().strip()
+        max_total_mb = int(max_total_raw) if max_total_raw else None
+        custom_dir_raw = self.var_bkp_custom_dir.get().strip()
+        backup_cfg = BackupConfig(
+            enabled=bool(self.var_bkp_enabled.get()),
+            milestone_on_phase_end=bool(self.var_bkp_milestone.get()),
+            periodic_enabled=bool(self.var_bkp_periodic.get()),
+            periodic_interval_value=int(self.var_bkp_interval_val.get().strip() or "30"),
+            periodic_interval_unit=self.var_bkp_interval_unit.get().strip(),
+            storage_mode=self.var_bkp_storage.get().strip(),
+            custom_backup_dir=Path(custom_dir_raw) if custom_dir_raw else None,
+            max_periodic_per_phase=int(self.var_bkp_max_periodic.get().strip() or "0"),
+            disk_warning_mb=int(self.var_bkp_disk_warn.get().strip() or "0"),
+            max_total_mb=max_total_mb,
+            exclude_patterns=excludes,
+        )
+        allowed_cmds = [
+            line.strip()
+            for line in self.txt_allowed_commands.get("1.0", "end-1c").splitlines()
+            if line.strip()
+        ]
+        validated = RuntimeConfig(
+            workspace_dir=self.workspace_dir or Path.cwd(),
+            context_setting=self.var_context.get().strip() or "auto",
+            compaction_threshold_pct=pct_ratio,
+            max_gen_tokens=int(self.var_max_gen.get().strip() or "32768"),
+            temperature=float(self.var_temperature.get().strip() or "0.15"),
+            read_timeout_s=int(self.var_read_timeout.get().strip() or "5400"),
+            tool_protocol=self.var_tool_protocol.get().strip() or "auto",
+            thought_watchdog_enabled=bool(self.var_thought_watchdog.get()),
+            thought_watchdog_max_chars=int(self.var_watchdog_chars.get().strip() or "32000"),
+            max_compaction_summary_chars=int(self.var_max_compaction_chars.get().strip() or "4000"),
+            strip_history_reasoning=bool(self.var_strip_reasoning.get()),
+            compact_history_file_writes=bool(self.var_compact_writes.get()),
+            inject_ast_map_on_compaction=bool(self.var_inject_ast_map.get()),
+            strata_telemetry_enabled=bool(self.var_strata_telemetry.get()),
+            unattended_auto_verify=bool(self.var_unattended_auto_verify.get()),
+            auto_install_deps=bool(self.var_auto_install_deps.get()),
+            max_turns=int(self.var_max_turns.get().strip() or "5000"),
+            max_elapsed_seconds=max_elapsed,
+            max_errors=max_errors,
+            max_same_file_edits=same_edits,
+            max_read_probe_streak=probe_streak,
+            auto_restore_locked_on_terminal=(terminal_cfg.locked_file_policy == "auto_restore"),
+            primary_proxy=self.var_primary_proxy.get().strip() or None,
+            fallback_proxy=self.var_fallback_proxy.get().strip() or None,
+            route_api_via_proxy=bool(self.var_route_api_via_proxy.get()),
+            allowed_commands=allowed_cmds,
+            terminal=terminal_cfg,
+            backup=backup_cfg,
+        )
+        return {
+            "profile": self.var_profile.get().strip() or "custom",
+            "context_setting": validated.context_setting,
+            "compaction_threshold_pct": validated.compaction_threshold_pct,
+            "max_gen_tokens": validated.max_gen_tokens,
+            "temperature": validated.temperature,
+            "read_timeout_s": validated.read_timeout_s,
+            "tool_protocol": validated.tool_protocol,
+            "thought_watchdog_enabled": validated.thought_watchdog_enabled,
+            "thought_watchdog_max_chars": validated.thought_watchdog_max_chars,
+            "max_compaction_summary_chars": validated.max_compaction_summary_chars,
+            "strip_history_reasoning": validated.strip_history_reasoning,
+            "compact_history_file_writes": validated.compact_history_file_writes,
+            "inject_ast_map_on_compaction": validated.inject_ast_map_on_compaction,
+            "strata_telemetry_enabled": validated.strata_telemetry_enabled,
+            "unattended_auto_verify": validated.unattended_auto_verify,
+            "auto_install_deps": validated.auto_install_deps,
+            "max_turns": validated.max_turns,
+            "max_elapsed_seconds": validated.max_elapsed_seconds,
+            "max_errors": validated.max_errors,
+            "max_same_file_edits": validated.max_same_file_edits,
+            "max_read_probe_streak": validated.max_read_probe_streak,
+            "auto_restore_locked_on_terminal": validated.auto_restore_locked_on_terminal,
+            "primary_proxy": validated.primary_proxy,
+            "fallback_proxy": validated.fallback_proxy,
+            "route_api_via_proxy": validated.route_api_via_proxy,
+            "allowed_commands": list(validated.allowed_commands),
+            "terminal": validated.terminal,
+            "backup": validated.backup,
+            "save_project_file": bool(self.var_save_project_file.get()),
+            "save_user_defaults": bool(self.var_save_user_defaults.get()),
+        }
+    def _on_save(self) -> None:
+        try:
+            self.result = self._collect_and_validate()
+        except Exception as err:
+            messagebox.showerror("Invalid Settings", str(err), parent=self)
+            return
+        self.destroy()
+    def _on_cancel(self) -> None:
+        self.result = None
+        self.destroy()

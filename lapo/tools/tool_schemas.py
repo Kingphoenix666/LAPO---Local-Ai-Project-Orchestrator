@@ -1,0 +1,272 @@
+"""
+Shared tool JSON schemas and safety constants for `WorkspaceTools`.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Dict, List
+
+
+PROTECTED_ROOT_NAMES = {".orchestrator", ".git", "backup"}
+IGNORED_DIR_NAMES = {
+    "node_modules",
+    ".git",
+    ".orchestrator",
+    "backup",
+    "__pycache__",
+    ".venv",
+    "venv",
+    "dist",
+    "build",
+}
+MUTATING_TOOLS = {"write_file", "patch_file", "delete_file", "restore_backup", "run_checks", "run_terminal"}
+
+PLACEHOLDER_MAX_CHARS = 100
+PLACEHOLDER_MARKERS = ("export {};", "TODO", "Pending phase implementation", "pass")
+SHRINK_GUARD_MIN_EXISTING_BYTES = 4096
+SHRINK_GUARD_MAX_DROP_RATIO = 0.45  # Block >45% size drop on files >=4KB unless allow_shrink=True
+
+COMPACTION_STUB_PREFIX = "[compacted from history:"
+COMPACTION_STUB_PREFIXES = (
+    "[ORCHESTRATOR COMPACTED",
+    "[compacted from history:",
+)
+COMPACTION_STUB_RECEIPT_RE = re.compile(
+    r"\[(?:ORCHESTRATOR COMPACTED(?:\s*\(compacted from history\))?|compacted from history):.*?"
+    r"(?:ALREADY\s+(?:sent\s*&\s*)?written(?:\s+intact)?\s+to\s+disk|NEVER\s+copy,\s*echo,\s*or\s+imitate)",
+    re.IGNORECASE | re.DOTALL,
+)
+TERMINAL_LOG_NAME_RE = re.compile(r"^terminal_[A-Za-z0-9_.-]+\.log$")
+
+
+TOOLS_SCHEMA: List[Dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "list_dir",
+            "description": "List files and subdirectories inside a relative workspace directory.",
+            "parameters": {
+                "type": "object",
+                "properties": {"path": {"type": "string", "description": "Relative path, e.g. '.' or 'src'."}},
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_file",
+            "description": "Read a workspace file (optionally bounded by 1-based start_line and end_line).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "start_line": {"type": "integer", "minimum": 1},
+                    "end_line": {"type": "integer", "minimum": 1},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_text",
+            "description": "Search workspace text files using plain-text or optional regex query.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "path": {"type": "string", "description": "Optional relative file or subfolder (default '.')."},
+                    "is_regex": {"type": "boolean", "description": "Treat query as regular expression."},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "write_file",
+            "description": (
+                "Create a new file (or overwrite an unlocked file after reading it). "
+                "For large multi-line files (>80 lines), you may instead emit "
+                '<file path="relative/path.ext">...full code...</file> directly in your assistant response '
+                "to avoid JSON escaping truncation. Overwriting an existing file (>=4KB) with >45% smaller content "
+                "is blocked by Shrink Guard unless allow_shrink=true is explicitly set."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "content": {"type": "string"},
+                    "allow_shrink": {
+                        "type": "boolean",
+                        "description": "Set true only when intentionally shrinking an existing file (>=4KB) by >45%.",
+                    },
+                },
+                "required": ["path", "content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "patch_file",
+            "description": "Apply a targeted snippet replacement inside an existing unlocked file.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "target_snippet": {"type": "string"},
+                    "replacement_snippet": {"type": "string"},
+                },
+                "required": ["path", "target_snippet", "replacement_snippet"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "delete_file",
+            "description": (
+                "Safely delete an unlocked temporary or obsolete file inside the workspace. "
+                "Automatically creates a backup before deletion. Locked files and directories are rejected."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Relative path of the unlocked file to delete."},
+                    "reason": {"type": "string", "description": "Brief reason for deleting this file."},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_backups",
+            "description": (
+                "List automatic file backups created by LAPO before overwrites, patches, or deletions. "
+                "Optionally filter by relative workspace file path."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Optional relative workspace path to filter backups for that file.",
+                    }
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "restore_backup",
+            "description": (
+                "Safely restore an unlocked workspace file from a LAPO backup created earlier. "
+                "Use backup_name returned by write_file/patch_file/delete_file or list_backups."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Relative workspace path of the file to restore."},
+                    "backup_name": {"type": "string", "description": "Exact backup filename from LAPO backups."},
+                },
+                "required": ["path", "backup_name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_skills",
+            "description": "List reference skill/guideline files inside the read-only Skills directory.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Optional relative path inside Skills dir."}
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_skill",
+            "description": (
+                "Read a reference file from the read-only Skills directory "
+                "(optionally bounded by 1-based start_line and end_line for large files)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "start_line": {"type": "integer", "minimum": 1},
+                    "end_line": {"type": "integer", "minimum": 1},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "lock_file",
+            "description": "Register a stable phase output file as a candidate for locking upon phase verification.",
+            "parameters": {
+                "type": "object",
+                "properties": {"path": {"type": "string"}},
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_checks",
+            "description": "Run the active phase's configured verification commands.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_terminal",
+            "description": (
+                "Run a terminal command in the workspace according to the active LAPO terminal profile "
+                "(allowlisted shell=False commands in Restricted mode, user-approved shell commands in "
+                "Approved Full Access, or direct shell commands in Trusted Full Access)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"command": {"type": "string"}},
+                "required": ["command"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "complete_phase",
+            "description": "Request phase completion and verification gate acceptance from the Orchestrator.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "summary": {"type": "string"},
+                    "files_to_lock": {"type": "array", "items": {"type": "string"}},
+                    "file_dependencies": {
+                        "type": "object",
+                        "additionalProperties": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "resolved_request_ids": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["summary"],
+            },
+        },
+    },
+]

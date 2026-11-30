@@ -25,6 +25,10 @@ class EventType(str, Enum):
     LIVE_REQUEST_RECEIVED = "live_request_received"
     COMPACTION_STARTED = "compaction_started"
     COMPACTION_COMPLETED = "compaction_completed"
+    BACKUP_CREATED = "backup_created"
+    BACKUP_WARNING = "backup_warning"
+    TERMINAL_APPROVAL_REQUIRED = "terminal_approval_required"
+    TERMINAL_EXECUTED = "terminal_executed"
     SESSION_COMPLETED = "session_completed"
     ERROR = "error"
 

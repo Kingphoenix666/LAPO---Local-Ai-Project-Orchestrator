@@ -2,6 +2,25 @@
 
 All notable changes to **Local AI Project Orchestrator (LAPO)** are documented in this file.
 
+## [1.3.0] - 2026-11-30
+### Added
+- **Multi-Profile Terminal Execution Engine (`terminal_runner.py`, `terminal_security.py`, `process_tree.py`, `terminal_approval_dialog.py`):**
+  - Three terminal profiles shared across GUI and CLI: `restricted` (default allowlist), `approved_full_access` (real PowerShell/CMD/Bash with fail-closed approval dialog, `LOW`/`MEDIUM`/`HIGH` risk analysis, and per-phase **Approve + Auto LOW (Phase)** shortcut), and `trusted_full_access` (explicit opt-in unattended execution).
+  - Process-tree isolation and cleanup (Windows Job Objects + `taskkill` fallback / POSIX process groups), automatic `WinError 740` shell fallback, secret redaction, locked-file guard (`quarantine`, `auto_restore`, `warn`), and append-only JSONL audit logging (`.orchestrator/logs/terminal_audit.jsonl`) with `lapo audit`.
+- **Atomic Phase Milestone, Periodic & `Stop & Save` Snapshots + Journaled Rollback / Roll-Forward (`backup_manager.py`, `backup_models.py`, `backup_restore.py`, `rollback_dialog.py`):**
+  - Safe-boundary automatic snapshots at phase milestones (saving a clean next-phase journal so intermediate milestones resume at step 0 of the next phase), configurable periodic snapshots (skipped when unchanged), and dedicated **`Latest Active [Stop & Save]`** checkpoints on manual stop.
+  - Crash-recoverable journaled **Rollback / Roll-Forward** (`restore_journal.json`) with automatic `pre_rollback` safety snapshots, SHA-256 verification, exact file-diff preview, integrated **`Rollback & Resume`** button, external default storage (`lapo_data`), and permanent single/multi-snapshot cleanup (`lapo backups`, `lapo rollback`, `lapo delete-backup`).
+- **Tabbed Settings, Live Mid-Run Hot-Reload & Upgraded Desktop GUI (`settings_dialog.py`, `main_window.py`, `window_config_helpers.py`, `session_controller.py`, `treeview_helpers.py`):**
+  - Unified tabbed Settings dialog (General/Engine, Terminal & Security, Backup & Rollback) backed by `.orchestrator/project_settings.json`.
+  - **Live Mid-Run Settings (`ProjectOrchestrator.apply_live_settings`)** to hot-reload proxies, timeouts, watchdog/hygiene flags, terminal profiles, and backup schedules mid-run, plus read-only mid-run backup inspection.
+  - Unified **`Backups / Rollback`** button, native **Maximize** on Settings and Backup Manager windows, checkpoint picker in **`Recover / Resume`** prioritizing `Latest Active [Stop & Save]`, and shared **`TreeviewEnhancer`** (Zebra striping, empty-space deselect, smart column sorting, Excel-like Auto-Fit, and content-aware horizontal scrolling).
+- **Automated Test Suite (`tests/test_v130_*.py`):** Expanded from 60 to **100 passing automated tests**.
+### Fixed
+- **Silent Deletion Guard in `patch_file` (`workspace_tools.py`):** Rejects missing/null `replacement_snippet` (`PATCH_MISSING_REPLACEMENT`) instead of silently deleting `target_snippet`.
+- **Symbol-Preserving Compaction Stubs & Stall Guard Exemption (`orchestrator_guards.py`, `turn_executor.py`):** Embeds top-level symbols (`__all__`, `class`, `def`, constants) in append-only write receipts and exempts `.orchestrator/logs/` reads from `READ/PROBE STALL GUARD`.
+- **UTF-8 BOM JSON & Launcher Ergonomics (`models.py`, `activity_monitor.py`, `run_windows.bat`):** Uses `utf-8-sig` in `read_json_safe`, prevents split-screen `Clear Logs`/status clipping, and pauses `run_windows.bat` on non-zero exit.
+### Verified Real-World 3-Phase Run (Windows 11 · `qwen3.8-flash-next-gyro-gyro-m` · 512K Context)
+- Completed an end-to-end 3-phase build & verification run (**243** generated unit tests passing, **13** SHA-256 locked files, **21** audited Full Access terminal commands, **26** snapshots, mid-flight `user_request.json` injection, Rollback & Resume recovery, and HTTP 200 model unload).
 ## [1.2.0] - 2026-11-29
 ### Added
 - **Strata `0.2.23` Compatibility & Split Component Versions (`strata_adapter.py`, `usage_ledger.py`):** Added `component_versions` (`app`, `control`, `engine`, `service`) while keeping `engine_version` for backward compatibility, improved custom local model (`--model-path`) discovery, and added actionable port/endpoint guidance when unreachable.
