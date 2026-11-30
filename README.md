@@ -6,7 +6,10 @@
 [![Interfaces](https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-d29922?style=flat-square)](#quick-start)
 [![Tests](https://img.shields.io/badge/Automated%20Tests-100%20Passed-238636?style=flat-square)](tests/)
 [**English Documentation (README_EN.md)**](README_EN.md) • [**مستندات کامل فارسی (README_FA.md)**](README_FA.md) • [**Security Model**](SECURITY.md) • [**Changelog**](CHANGELOG.md)
+
+
 <img width="1650" height="1008" alt="LAPO" src="https://github.com/user-attachments/assets/b4d50133-79a2-4935-a64e-5b5da3ec840d" />
+
 ---
 ## What is LAPO?
 **LAPO** is a **supervisory execution engine** that runs local language models across long, multi-phase projects without losing context, corrupting finished files, or stalling when you step away from your desk.
