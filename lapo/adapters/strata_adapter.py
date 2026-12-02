@@ -665,16 +665,21 @@ class StrataAdapter:
         api_ok, api_map, api_err = self._query_api_models()
         active_ids = list(api_map.keys())
         target_model_obj: Optional[Dict[str, Any]] = None
+        vision_model_obj: Optional[Dict[str, Any]] = None
+        configured_model = (self.config.model_name or "").strip()
         if api_ok:
             reachable = True
-            target_model_obj = api_map.get(self.config.model_name) or (
-                next(iter(api_map.values())) if api_map else None
-            )
+            if configured_model:
+                vision_model_obj = api_map.get(configured_model)
+                target_model_obj = vision_model_obj or (next(iter(api_map.values())) if api_map else None)
+            else:
+                target_model_obj = next(iter(api_map.values())) if api_map else None
+                vision_model_obj = target_model_obj if len(api_map) == 1 else None
             if detected_ctx is None and target_model_obj:
                 detected_ctx = self._extract_context_from_model_obj(target_model_obj)
         props_for_vision = metadata.get("props") if isinstance(metadata.get("props"), dict) else None
-        vis_cap, vis_src = self._extract_vision_from_metadata(props_for_vision, target_model_obj)
-        probe_model_id = self.config.model_name or (active_ids[0] if active_ids else "")
+        vis_cap, vis_src = self._extract_vision_from_metadata(props_for_vision, vision_model_obj)
+        probe_model_id = configured_model or (active_ids[0] if len(active_ids) == 1 else "")
         if vis_cap == VISION_UNKNOWN and probe_model_id:
             q_mid = quote(str(probe_model_id), safe="")
             for m_props_url in (
@@ -684,7 +689,7 @@ class StrataAdapter:
                 m_props = self._safe_get_json(m_props_url, timeout=5.0)
                 if isinstance(m_props, dict):
                     metadata["model_props"] = m_props
-                    vis_cap, vis_src = self._extract_vision_from_metadata(m_props, target_model_obj)
+                    vis_cap, vis_src = self._extract_vision_from_metadata(m_props, vision_model_obj)
                     if vis_cap != VISION_UNKNOWN:
                         break
         self.vision_capability = vis_cap
