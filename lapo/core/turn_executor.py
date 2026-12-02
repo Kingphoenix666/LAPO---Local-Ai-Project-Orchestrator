@@ -10,6 +10,7 @@ import json
 import time
 from typing import Any, Dict, List, Tuple
 
+from lapo.core.multimodal import compact_viewed_image_messages
 from lapo.core.orchestrator_guards import is_terminal_log_read_path
 from lapo.events import EventType
 
@@ -72,6 +73,9 @@ def handle_tool_turn(
     read_probe_streak: int,
     checks_passed_idle: bool,
 ) -> Tuple[bool, int, int, bool]:
+    _, _img_chars = compact_viewed_image_messages(orch._messages)
+    if _img_chars > 0:
+        orch.usage_ledger.record_history_compaction_savings(_img_chars)
     is_native = bool(native_tool_calls)
     calls = native_tool_calls if is_native else text_tool_calls
     if not is_native:
@@ -163,6 +167,11 @@ def handle_tool_turn(
         if orch._phase_transitioned_this_turn:
             break
 
+    pending_images = (
+        orch.tools.consume_pending_image_attachments()
+        if hasattr(orch.tools, "consume_pending_image_attachments")
+        else []
+    )
     if orch._project_finished or orch._phase_transitioned_this_turn:
         return wrote_or_tested, consecutive_json_errors, read_probe_streak, checks_passed_idle
 
@@ -182,8 +191,20 @@ def handle_tool_turn(
         exempt_terminal_log_read=exempt_terminal_log_read,
     )
 
+    def _build_vision_parts(base_text: str) -> List[Dict[str, Any]]:
+        header_lines: List[str] = []
+        if base_text:
+            header_lines.append(base_text)
+        for idx, img in enumerate(pending_images, 1):
+            dim = f" ({img['width']}x{img['height']})" if img.get("width") and img.get("height") else ""
+            q_note = f" | Focus: {img['question']}" if img.get("question") else ""
+            header_lines.append(f"[VISION IMAGE {idx}] {img['source']}:{img['path']}{dim}{q_note}")
+        parts: List[Dict[str, Any]] = [{"type": "text", "text": "\n".join(header_lines)}]
+        for img in pending_images:
+            parts.append({"type": "image_url", "image_url": {"url": img["data_url"]}})
+        return parts
     if is_native:
-        if inline_written or inline_errors or thrash_warning or stall_warning:
+        if inline_written or inline_errors or thrash_warning or stall_warning or pending_images:
             feedback_lines: List[str] = []
             if inline_written:
                 feedback_lines.append(f"[AUTO-WRITER] Wrote inline files: {inline_written}")
@@ -193,13 +214,21 @@ def handle_tool_turn(
                 feedback_lines.append(thrash_warning)
             if stall_warning:
                 feedback_lines.append(stall_warning)
-            orch._messages.append({"role": "user", "content": "\n".join(feedback_lines)})
+            base_txt = "\n".join(feedback_lines)
+            if pending_images:
+                orch._messages.append({"role": "user", "content": _build_vision_parts(base_txt)})
+            else:
+                orch._messages.append({"role": "user", "content": base_txt})
     else:
         if thrash_warning:
             text_results.append(thrash_warning)
         if stall_warning:
             text_results.append(stall_warning)
-        orch._messages.append({"role": "user", "content": "\n\n".join(text_results)})
+        base_txt = "\n\n".join(text_results)
+        if pending_images:
+            orch._messages.append({"role": "user", "content": _build_vision_parts(base_txt)})
+        else:
+            orch._messages.append({"role": "user", "content": base_txt})
 
     return wrote_or_tested, consecutive_json_errors, read_probe_streak, checks_passed_idle
 
@@ -213,6 +242,9 @@ def handle_non_tool_turn(
     read_probe_streak: int,
     checks_passed_idle: bool,
 ) -> Tuple[int, bool]:
+    _, _img_chars = compact_viewed_image_messages(orch._messages)
+    if _img_chars > 0:
+        orch.usage_ledger.record_history_compaction_savings(_img_chars)
     active_phase = orch.phase_manager.get_active_phase()
     if not inline_written and not inline_errors:
         orch._messages.append(

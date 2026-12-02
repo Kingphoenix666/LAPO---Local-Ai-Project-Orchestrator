@@ -216,6 +216,42 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "inspect_image",
+            "description": (
+                "Visually inspect a local image file (PNG, JPG, JPEG, WEBP, BMP, GIF) using the model's "
+                "vision capability. Supports reference photos, product part images, mockups, and browser "
+                "test screenshots inside Workspace (source='workspace', default) or read-only Skills (source='skills')."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Relative path to the image file, e.g. 'assets/part1.jpg' or 'screenshots/page.png'.",
+                    },
+                    "source": {
+                        "type": "string",
+                        "enum": ["workspace", "skills"],
+                        "description": "Root folder: 'workspace' (default) or 'skills'.",
+                    },
+                    "question": {
+                        "type": "string",
+                        "description": "Optional focus note describing what to inspect in the image.",
+                    },
+                    "max_dim": {
+                        "type": "integer",
+                        "minimum": 256,
+                        "maximum": 2048,
+                        "description": "Optional max width/height in pixels (default 1280).",
+                    },
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "lock_file",
             "description": "Register a stable phase output file as a candidate for locking upon phase verification.",
             "parameters": {

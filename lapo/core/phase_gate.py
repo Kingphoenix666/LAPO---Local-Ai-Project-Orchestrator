@@ -88,10 +88,18 @@ def execute_phase_completion_gate(orch: Any, args: Dict[str, Any]) -> Dict[str, 
             orch.lock_manager.relock_repaired_file(obligation.path, verification_status="passed")
 
     # 3. Run active phase verification suite (custom commands OR unattended smart auto-verifier)
+    plan_obj = getattr(orch.phase_manager, "plan", None)
+    remaining_after = (
+        [p.id for p in plan_obj.phases if p.id not in plan_obj.completed_phase_ids and p.id != active.id]
+        if plan_obj is not None
+        else []
+    )
+    is_final_phase = len(remaining_after) == 0
     suite = orch.verification_manager.run_phase_checks(
         active.id,
         active.verification_commands,
         modified_files=active.created_or_modified_files,
+        is_final_phase=is_final_phase,
     )
     if suite.status == "failed":
         orch.phase_manager.record_verification(active.id, suite.to_dict())

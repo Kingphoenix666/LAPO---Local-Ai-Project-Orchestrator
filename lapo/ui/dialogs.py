@@ -9,29 +9,35 @@ from typing import Any, Dict, Optional, Tuple
 from lapo.core.recovery_manager import RecoveryInspection
 from lapo.models import PhaseDefinition, VerificationSuiteResult
 from lapo.ui.theme_manager import ThemeManager
+from lapo.ui.window_focus import center_window_safely, focus_modal_window, restore_root_for_modal
 
 
 class _BaseModal(tk.Toplevel):
     def __init__(self, parent: tk.Misc, title: str, theme: ThemeManager, width: int = 620, height: int = 440) -> None:
+        root = restore_root_for_modal(parent) or parent.winfo_toplevel()
         super().__init__(parent)
+        self._modal_width = width
+        self._modal_height = height
+        self._focus_applied = False
         self.title(title)
         self.theme = theme
         self.configure(bg=theme.current["bg"])
-        self.transient(parent.winfo_toplevel())
-        self.grab_set()
+        self.transient(root)
         self.geometry(f"{width}x{height}")
         self.minsize(460, 320)
         self.protocol("WM_DELETE_WINDOW", self._on_cancel)
-
+        self.after_idle(self._ensure_modal_focused)
+    def _ensure_modal_focused(self) -> None:
+        if not self._focus_applied and self.winfo_exists():
+            center_window_safely(self, self.master, self._modal_width, self._modal_height)
+            self._focus_applied = True
+            focus_modal_window(self)
     def _on_cancel(self) -> None:
         self.destroy()
-
     def _center_over_parent(self, parent: tk.Misc) -> None:
-        self.update_idletasks()
-        root = parent.winfo_toplevel()
-        px = root.winfo_rootx() + (root.winfo_width() - self.winfo_width()) // 2
-        py = root.winfo_rooty() + (root.winfo_height() - self.winfo_height()) // 2
-        self.geometry(f"+{max(20, px)}+{max(20, py)}")
+        center_window_safely(self, parent, self._modal_width, self._modal_height)
+        self._focus_applied = True
+        focus_modal_window(self)
 
 
 class RecoveryDialog(_BaseModal):

@@ -17,7 +17,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import requests
 
@@ -28,6 +28,9 @@ from lapo.config import (
     resolve_active_proxy,
 )
 from lapo.events import EventBus, EventType
+VISION_AVAILABLE = "available"
+VISION_UNAVAILABLE = "unavailable"
+VISION_UNKNOWN = "unknown"
 from lapo.models import ModelAvailability, ModelInfo
 
 
@@ -160,8 +163,44 @@ _OOM_MARKERS = (
 )
 
 
+_IMAGE_DECODE_ERROR_MARKERS = (
+    "broken data stream",
+    "image could not be read",
+    "failed to decode image",
+    "cannot identify image",
+    "corrupt image",
+    "corrupted image",
+    "invalid image",
+    "unsupported image",
+    "failed to load image",
+    "stb_image",
+    "decode image",
+    "malformed image",
+)
+_VISION_REJECTED_MARKERS = (
+    "image input is not supported",
+    "does not support image",
+    "does not support vision",
+    "vision is not enabled",
+    "vision not enabled",
+    "vision not supported",
+    "multimodal is not enabled",
+    "multimodal not enabled",
+    "not a multimodal",
+    "images are not supported",
+    "image_url is not supported",
+    "image_url not supported",
+    "images off",
+    "no projector",
+    "mmproj",
+    "modality not supported",
+    "cannot process image",
+    "vision_unavailable",
+)
 class EngineTerminatedError(RuntimeError):
     """Raised when the inference engine has permanently terminated (e.g. Strata 0.1.67 3-crash cap)."""
+class NonRetryableAPIError(RuntimeError):
+    """Raised on deterministic HTTP 400/422 client errors that must not waste 5x20s retry loops."""
 
 
 @dataclass
@@ -175,6 +214,8 @@ class ServerInspection:
     engine_version: Optional[str] = None
     engine_state: str = ENGINE_READY
     component_versions: Dict[str, Optional[str]] = field(default_factory=dict)
+    vision_capability: str = VISION_UNKNOWN
+    vision_source: Optional[str] = None
 
 
 @dataclass
@@ -189,6 +230,8 @@ class ChatCompletionResult:
     watchdog_triggered: bool = False
     watchdog_reason: Optional[str] = None
     engine_state: str = ENGINE_READY
+    vision_stripped_images: int = 0
+    vision_fallback_reason: Optional[str] = None
 
 
 class StrataAdapter:
@@ -202,6 +245,8 @@ class StrataAdapter:
         self.config = config
         self.events = event_bus or EventBus()
         self._proxies, self.api_route_summary = self._resolve_request_proxies()
+        self.vision_capability: str = VISION_UNKNOWN
+        self.vision_source: Optional[str] = None
 
     def _resolve_request_proxies(self) -> Tuple[Optional[Dict[str, Optional[str]]], str]:
         """
@@ -459,6 +504,99 @@ class StrataAdapter:
     # ------------------------------------------------------------------
     # Server Inspection & Exact Context Detection
     # ------------------------------------------------------------------
+    @staticmethod
+    def _extract_vision_from_metadata(
+        props: Optional[Dict[str, Any]],
+        model_obj: Optional[Dict[str, Any]],
+    ) -> Tuple[str, Optional[str]]:
+        """
+        Determine vision capability strictly from explicit server metadata (never guess by model name).
+        Supports Strata/llama.cpp `/props` (`modalities.vision`) and `/v1/models`
+        (`architecture.input_modalities`, `input_modalities`, `capabilities.vision`, `modalities`).
+        """
+        if isinstance(props, dict):
+            mods = props.get("modalities")
+            if isinstance(mods, dict) and isinstance(mods.get("vision"), bool):
+                return (VISION_AVAILABLE if mods["vision"] else VISION_UNAVAILABLE), "props.modalities.vision"
+            if isinstance(props.get("vision"), bool):
+                return (VISION_AVAILABLE if props["vision"] else VISION_UNAVAILABLE), "props.vision"
+            caps = props.get("capabilities")
+            if isinstance(caps, dict) and isinstance(caps.get("vision"), bool):
+                return (VISION_AVAILABLE if caps["vision"] else VISION_UNAVAILABLE), "props.capabilities.vision"
+            if isinstance(caps, list) and caps:
+                lowered = {str(x).strip().lower() for x in caps}
+                if lowered & {"vision", "image", "images", "multimodal"}:
+                    return VISION_AVAILABLE, "props.capabilities"
+        if isinstance(model_obj, dict):
+            candidates: List[Tuple[str, Any]] = []
+            arch = model_obj.get("architecture")
+            if isinstance(arch, dict):
+                candidates.append(("models.architecture.input_modalities", arch.get("input_modalities")))
+                candidates.append(("models.architecture.modalities", arch.get("modalities")))
+            meta = model_obj.get("meta")
+            if isinstance(meta, dict):
+                candidates.append(("models.meta.input_modalities", meta.get("input_modalities")))
+                candidates.append(("models.meta.modalities", meta.get("modalities")))
+                if isinstance(meta.get("vision"), bool):
+                    return (VISION_AVAILABLE if meta["vision"] else VISION_UNAVAILABLE), "models.meta.vision"
+            candidates.append(("models.input_modalities", model_obj.get("input_modalities")))
+            candidates.append(("models.modalities", model_obj.get("modalities")))
+            for src_name, val in candidates:
+                if isinstance(val, dict) and isinstance(val.get("vision"), bool):
+                    return (VISION_AVAILABLE if val["vision"] else VISION_UNAVAILABLE), f"{src_name}.vision"
+                if isinstance(val, (list, tuple)) and len(val) > 0:
+                    lowered = {str(x).strip().lower() for x in val if str(x).strip()}
+                    if lowered & {"image", "images", "vision", "multimodal"}:
+                        return VISION_AVAILABLE, src_name
+                    if "text" in lowered:
+                        return VISION_UNAVAILABLE, src_name
+            caps = model_obj.get("capabilities")
+            if isinstance(caps, dict) and isinstance(caps.get("vision"), bool):
+                return (VISION_AVAILABLE if caps["vision"] else VISION_UNAVAILABLE), "models.capabilities.vision"
+            for bool_key in ("supports_vision", "vision"):
+                if isinstance(model_obj.get(bool_key), bool):
+                    return (VISION_AVAILABLE if model_obj[bool_key] else VISION_UNAVAILABLE), f"models.{bool_key}"
+        return VISION_UNKNOWN, None
+    @staticmethod
+    def _extract_http_error_detail(raw_body: bytes, status_code: int) -> str:
+        text = raw_body[:1500].decode("utf-8", errors="replace").strip()
+        if not text:
+            return f"HTTP {status_code}"
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, dict):
+                err_obj = parsed.get("error")
+                if isinstance(err_obj, dict):
+                    msg = err_obj.get("message") or err_obj.get("detail") or err_obj.get("type")
+                    if msg:
+                        return str(msg).strip()
+                elif isinstance(err_obj, str) and err_obj.strip():
+                    return err_obj.strip()
+                for k in ("message", "detail", "reason"):
+                    if parsed.get(k):
+                        return str(parsed[k]).strip()
+        except Exception:
+            pass
+        return text[:400]
+    @classmethod
+    def _classify_http_4xx_error(
+        cls,
+        status_code: int,
+        raw_body: bytes,
+        *,
+        had_images: bool,
+    ) -> Tuple[str, str]:
+        detail = cls._extract_http_error_detail(raw_body, status_code)
+        low = detail.lower()
+        if any(m in low for m in _IMAGE_DECODE_ERROR_MARKERS):
+            return "image_decode_error", detail
+        if any(m in low for m in _VISION_REJECTED_MARKERS):
+            return "vision_rejected", detail
+        if had_images and ("image" in low or "vision" in low or "multimodal" in low) and (
+            "not supported" in low or "unsupported" in low or "disabled" in low or "invalid" in low
+        ):
+            return "vision_rejected", detail
+        return "bad_request", detail
     def inspect_server(self) -> ServerInspection:
         metadata: Dict[str, Any] = {"api_route": self.api_route_summary}
         detected_ctx: Optional[int] = None
@@ -526,14 +664,34 @@ class StrataAdapter:
 
         api_ok, api_map, api_err = self._query_api_models()
         active_ids = list(api_map.keys())
+        target_model_obj: Optional[Dict[str, Any]] = None
         if api_ok:
             reachable = True
-            if detected_ctx is None:
-                target_obj = api_map.get(self.config.model_name) or (
-                    next(iter(api_map.values())) if api_map else None
-                )
-                if target_obj:
-                    detected_ctx = self._extract_context_from_model_obj(target_obj)
+            target_model_obj = api_map.get(self.config.model_name) or (
+                next(iter(api_map.values())) if api_map else None
+            )
+            if detected_ctx is None and target_model_obj:
+                detected_ctx = self._extract_context_from_model_obj(target_model_obj)
+        props_for_vision = metadata.get("props") if isinstance(metadata.get("props"), dict) else None
+        vis_cap, vis_src = self._extract_vision_from_metadata(props_for_vision, target_model_obj)
+        probe_model_id = self.config.model_name or (active_ids[0] if active_ids else "")
+        if vis_cap == VISION_UNKNOWN and probe_model_id:
+            q_mid = quote(str(probe_model_id), safe="")
+            for m_props_url in (
+                f"{self.config.server_url}/props?model={q_mid}",
+                f"{self.config.api_base_url}/props?model={q_mid}",
+            ):
+                m_props = self._safe_get_json(m_props_url, timeout=5.0)
+                if isinstance(m_props, dict):
+                    metadata["model_props"] = m_props
+                    vis_cap, vis_src = self._extract_vision_from_metadata(m_props, target_model_obj)
+                    if vis_cap != VISION_UNKNOWN:
+                        break
+        self.vision_capability = vis_cap
+        self.vision_source = vis_src
+        metadata["vision_capability"] = vis_cap
+        if vis_src:
+            metadata["vision_source"] = vis_src
 
         _, tok_exact = self.count_tokens("hello")
 
@@ -568,6 +726,8 @@ class StrataAdapter:
             engine_version=engine_version,
             engine_state=engine_state,
             component_versions=component_versions,
+            vision_capability=vis_cap,
+            vision_source=vis_src,
         )
 
     @staticmethod
@@ -821,8 +981,32 @@ class StrataAdapter:
         include_stream_options = stream
         retries_used = 0
         last_err: Optional[Exception] = None
+        send_messages = messages
+        vision_stripped = 0
+        vision_fallback_reason: Optional[str] = None
+        vision_fallback_attempted = False
+        decode_fallback_attempted = False
 
-        for attempt in range(1, self.config.max_api_retries + 1):
+        from lapo.core.multimodal import has_image_attachments, sanitize_messages_for_text_only
+
+        if self.vision_capability == VISION_UNAVAILABLE and has_image_attachments(messages):
+            send_messages, vision_stripped = sanitize_messages_for_text_only(
+                messages,
+                reason=f"Model '{self.config.model_name}' does not support vision ({self.vision_source or 'metadata'})",
+            )
+            vision_fallback_reason = "vision_unavailable"
+            self.events.emit(
+                EventType.LOG,
+                f"[VISION UNAVAILABLE] Active model '{self.config.model_name}' lacks vision support "
+                f"({self.vision_source or 'metadata'}). Omitted {vision_stripped} image(s) from API payload "
+                "and continuing remaining phases (original images preserved in journal.json for resume).",
+                data={"vision_capability": VISION_UNAVAILABLE, "stripped_images": vision_stripped},
+                level="error",
+            )
+
+        attempt = 0
+        while attempt < max(1, int(self.config.max_api_retries)):
+            attempt += 1
             if stop_event and stop_event.is_set():
                 return ChatCompletionResult(
                     message={"role": "assistant", "content": ""},
@@ -832,7 +1016,7 @@ class StrataAdapter:
 
             payload: Dict[str, Any] = {
                 "model": self.config.model_name,
-                "messages": messages,
+                "messages": send_messages,
                 "temperature": self.config.temperature,
                 "max_tokens": max_tokens,
                 "stream": stream,
@@ -862,16 +1046,87 @@ class StrataAdapter:
                     stream=stream,
                     timeout=(self.config.connect_timeout_s, self.config.read_timeout_s),
                 ) as resp:
-                    if resp.status_code in (400, 422) and include_stream_options:
-                        body_preview = resp.content[:300].decode("utf-8", errors="replace").lower()
-                        if "stream_options" in body_preview or "include_usage" in body_preview:
+                    if resp.status_code in (400, 422):
+                        raw_4xx = resp.content or b""
+                        body_preview = raw_4xx[:400].decode("utf-8", errors="replace").lower()
+                        if include_stream_options and (
+                            "stream_options" in body_preview or "include_usage" in body_preview
+                        ):
                             include_stream_options = False
+                            attempt = max(0, attempt - 1)
                             self.events.emit(
                                 EventType.LOG,
                                 "[ADAPTER] Server rejected `stream_options`; retrying without it.",
                                 level="warning",
                             )
                             continue
+                        if any(m in body_preview for m in _TERMINATED_MARKERS):
+                            detail_term = self._extract_http_error_detail(raw_4xx, resp.status_code)
+                            self.events.emit(
+                                EventType.ERROR,
+                                f"[ADAPTER FATAL] Engine state={ENGINE_TERMINATED}: {detail_term}",
+                                level="error",
+                            )
+                            raise EngineTerminatedError(
+                                f"Inference engine terminated ({ENGINE_TERMINATED}): {detail_term}"
+                            )
+                        had_imgs = has_image_attachments(send_messages)
+                        err_kind, err_detail = self._classify_http_4xx_error(
+                            resp.status_code, raw_4xx, had_images=had_imgs
+                        )
+                        if err_kind == "vision_rejected" and had_imgs and not vision_fallback_attempted:
+                            vision_fallback_attempted = True
+                            self.vision_capability = VISION_UNAVAILABLE
+                            self.vision_source = f"runtime_http_{resp.status_code}_rejected"
+                            send_messages, vision_stripped = sanitize_messages_for_text_only(
+                                messages,
+                                reason=f"Server rejected image input (HTTP {resp.status_code}: {err_detail})",
+                            )
+                            vision_fallback_reason = "vision_rejected"
+                            attempt = max(0, attempt - 1)
+                            self.events.emit(
+                                EventType.LOG,
+                                f"[VISION UNAVAILABLE] Model '{self.config.model_name}' rejected image input "
+                                f"(HTTP {resp.status_code}: {err_detail}). Skipped visual test ({vision_stripped} image(s) "
+                                "omitted from API copy; journal preserved) and continuing non-visual execution.",
+                                data={
+                                    "vision_capability": VISION_UNAVAILABLE,
+                                    "stripped_images": vision_stripped,
+                                    "http_status": resp.status_code,
+                                },
+                                level="error",
+                            )
+                            continue
+                        if err_kind == "image_decode_error" and had_imgs and not decode_fallback_attempted:
+                            decode_fallback_attempted = True
+                            send_messages, vision_stripped = sanitize_messages_for_text_only(
+                                messages,
+                                reason=f"Image decode error (HTTP {resp.status_code}: {err_detail})",
+                            )
+                            vision_fallback_reason = "image_decode_error"
+                            attempt = max(0, attempt - 1)
+                            self.events.emit(
+                                EventType.LOG,
+                                f"[IMAGE DECODE ERROR] Server could not decode attached image "
+                                f"(HTTP {resp.status_code}: {err_detail}). Omitted corrupted image without "
+                                "disabling vision capability; notifying model to fix/regenerate the image.",
+                                data={
+                                    "error_kind": "image_decode_error",
+                                    "stripped_images": vision_stripped,
+                                    "http_status": resp.status_code,
+                                },
+                                level="error",
+                            )
+                            continue
+                        self.events.emit(
+                            EventType.LOG,
+                            f"[ADAPTER ERROR] Non-retryable HTTP {resp.status_code} ({err_kind}): {err_detail}",
+                            data={"http_status": resp.status_code, "error_kind": err_kind},
+                            level="error",
+                        )
+                        raise NonRetryableAPIError(
+                            f"Non-retryable HTTP {resp.status_code} ({err_kind}): {err_detail}"
+                        )
 
                     resp.raise_for_status()
                     ctype = (resp.headers.get("Content-Type") or "").lower()
@@ -932,6 +1187,8 @@ class StrataAdapter:
                     watchdog_triggered=wd_fired,
                     watchdog_reason="Reasoning exceeded watchdog limit without output/tool call" if wd_fired else None,
                     engine_state=ENGINE_READY,
+                    vision_stripped_images=vision_stripped,
+                    vision_fallback_reason=vision_fallback_reason,
                 )
 
             except (

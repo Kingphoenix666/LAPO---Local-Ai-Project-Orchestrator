@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from lapo.core.multimodal import content_to_plain_text
+
 import shutil
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -63,7 +65,7 @@ class RecoveryManager:
             and isinstance(cleaned[-1], dict)
             and cleaned[-1].get("role") == "assistant"
             and not cleaned[-1].get("tool_calls")
-            and not (cleaned[-1].get("content") or "").strip()
+            and not content_to_plain_text(cleaned[-1].get("content")).strip()
         ):
             cleaned.pop()
 

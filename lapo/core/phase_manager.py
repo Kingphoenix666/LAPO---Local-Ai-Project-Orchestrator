@@ -210,6 +210,13 @@ class PhaseManager:
             "- When writing contract, audit, or guard tests that will be locked across phases, pin exported symbols, "
             "interfaces, or runtime behavior — NEVER pin fragile exact line numbers of source files scheduled for "
             "modification in later phases.\n\n"
+            "### TEST REUSE & VERIFICATION EFFICIENCY POLICY\n"
+            "- Before creating any new test file, review the Test Inventory and existing locked test files in the Phase Handoff.\n"
+            "- Do NOT recreate duplicate test suites or parallel test files with overlapping coverage just because prior tests are locked.\n"
+            "- Locked test files remain authoritative and executable; re-run them only when related code/dependencies changed or during final regression.\n"
+            "- Write new tests ONLY for genuinely new functionality or missing coverage. Keep test code lean and proportional.\n"
+            "- Avoid building heavy synthetic mock frameworks (e.g. elaborate fake engines/renderers) unless strictly necessary to isolate an external dependency.\n"
+            "- When runtime Vision is unavailable, NEVER fabricate visual PASS results; complete non-visual tasks and note unverified visual checks honestly.\n\n"
             "### ANTI-DRAFTING & CONTEXT HYGIENE POLICY\n"
             "- Keep `<think>` / reasoning concise (brief outline of interfaces and edge cases only). "
             "NEVER draft complete source files or large test suites inside `<think>`; write directly to disk "
@@ -245,6 +252,11 @@ class PhaseManager:
         pending_requests: List[Dict[str, Any]],
         repair_queue: List[Dict[str, Any]],
         continuation_report: Optional[Dict[str, Any]] = None,
+        *,
+        test_inventory: Optional[Dict[str, Any]] = None,
+        runtime_capabilities: Optional[Dict[str, Any]] = None,
+        visual_evidence: Optional[List[Dict[str, Any]]] = None,
+        unverified_visual_tasks: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
         if self.plan is None:
             raise RuntimeError("PhasePlan is not initialized.")
@@ -330,6 +342,46 @@ class PhaseManager:
                     "",
                     "### AGENT CONTINUATION REPORT (FROM PREVIOUS COMPACTED CONTEXT)",
                     json.dumps(continuation_report, indent=2, ensure_ascii=False),
+                ]
+            )
+
+        if runtime_capabilities:
+            sections.extend(
+                [
+                    "",
+                    "### RUNTIME CAPABILITIES & PHASE VERIFICATION MODE",
+                    json.dumps(runtime_capabilities, indent=2, ensure_ascii=False),
+                ]
+            )
+
+        if test_inventory and (
+            test_inventory.get("existing_test_files") or test_inventory.get("verified_commands")
+        ):
+            sections.extend(
+                [
+                    "",
+                    "### TEST INVENTORY & VERIFICATION CACHE (REUSE BEFORE WRITING NEW TESTS)",
+                    "Existing test suites and verified command statuses below are authoritative. "
+                    "Do NOT duplicate already-covered tests; write new tests only for new functionality:",
+                    json.dumps(test_inventory, indent=2, ensure_ascii=False),
+                ]
+            )
+
+        if visual_evidence:
+            sections.extend(
+                [
+                    "",
+                    "### VERIFIED VISUAL EVIDENCE (DO NOT RE-INSPECT UNCHANGED ARTIFACTS FOR SAME TASK)",
+                    json.dumps(visual_evidence, indent=2, ensure_ascii=False),
+                ]
+            )
+
+        if unverified_visual_tasks:
+            sections.extend(
+                [
+                    "",
+                    "### UNVERIFIED VISUAL CHECKS (NOT VERIFIED — DO NOT CLAIM VISUAL PASS)",
+                    json.dumps(unverified_visual_tasks, indent=2, ensure_ascii=False),
                 ]
             )
 

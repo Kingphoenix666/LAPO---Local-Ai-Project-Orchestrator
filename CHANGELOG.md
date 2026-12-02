@@ -2,6 +2,17 @@
 
 All notable changes to **Local AI Project Orchestrator (LAPO)** are documented in this file.
 
+## [1.3.1] - 2026-12-02
+### Added
+- **Multimodal Vision Tool (`inspect_image`) & Visual Evidence Reuse:** Added `lapo/core/multimodal.py` and `VisualEvidenceStore` (`.orchestrator/visual_evidence.json`) to attach resized workspace/skills images safely, validate PNG/JPEG/WEBP structure locally before API calls, and reuse verified visual evidence keyed by `(image SHA-256 + inspection task + model)` with a `force_recheck=true` escape hatch.
+- **Automatic Vision Capability Detection & Honest Reporting:** Probes `/props`, `/props?model=...`, and `/v1/models` metadata in `StrataAdapter` without guessing from model names. On text-only models, visual checks are logged in red (`[VISION UNAVAILABLE]`), recorded in `.orchestrator/unverified_visual_checks.json` and the final JSON/Markdown report, and skipped without halting non-visual execution.
+- **Conservative Fingerprint Verification Cache & Targeted Intermediate Verification:** Added `lapo/core/verification_cache.py` (`.orchestrator/verification_cache.json`) to reuse passed command results only when exact command, full worktree fingerprint, and Python runtime match. Intermediate phases now run targeted syntax/test checks and defer full project-wide regression to the final phase.
+- **Intelligent Phase Handoff & Soft Test Reuse Guard:** Injects `Runtime Capabilities`, `Test Inventory & Verification Cache`, `Verified Visual Evidence`, and `Unverified Visual Checks` into Phase Handoffs, adds `TEST REUSE & VERIFICATION EFFICIENCY POLICY` to the system prompt, and emits a non-blocking `[TEST GUARD ADVISORY]` when new test files are created alongside existing locked tests.
+- **Windows 11 64-bit Modal Focus & Minimized-Root Recovery (`lapo/ui/window_focus.py`):** Explicitly typed 64-bit Win32 `ctypes` restoration (`SW_RESTORE`, off-screen `-32000` rect rescue, `AttachThreadInput`, `HWND_TOPMOST -> HWND_NOTOPMOST`) wired into `_BaseModal`, `TerminalApprovalDialog`, and all thread-safe modal bridges in `session_controller.py`.
+- **v1.3.1 Regression Suite:** Added 20 new automated tests covering modal focus/minimize recovery, multimodal `inspect_image`, vision reliability & HTTP 400/422 classification, fingerprint cache invalidation, intermediate vs. final phase verification, soft test guard, visual evidence reuse, and v1.3.0 plan backward compatibility (**119** total passing tests).
+### Fixed
+- **Minimized Window + Popup Deadlock on Windows 11:** Fixed background modal popups (`Final Project Review`, `Manual Approval`, `Terminal Approval`) opening hidden behind other apps or locking taskbar clicks when LAPO was minimized.
+- **Eliminated Blind 5x20s Retries on Deterministic HTTP 400/422 Errors:** Introduced `NonRetryableAPIError` and 4xx payload classification (`vision_rejected`, `image_decode_error`, `bad_request`) with non-destructive API-only image sanitization so original images stay intact in `journal.json` for vision-capable resume.
 ## [1.3.0] - 2026-11-30
 ### Added
 - **Multi-Profile Terminal Execution Engine (`terminal_runner.py`, `terminal_security.py`, `process_tree.py`, `terminal_approval_dialog.py`):**

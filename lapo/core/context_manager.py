@@ -10,6 +10,8 @@ Strictly distinguishes:
 
 from __future__ import annotations
 
+from lapo.core.multimodal import content_to_plain_text
+
 import json
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
@@ -115,7 +117,7 @@ class ContextManager:
         parts: List[str] = []
         for msg in messages:
             role = msg.get("role") or ""
-            content = msg.get("content") or ""
+            content = content_to_plain_text(msg.get("content"))
             reasoning = msg.get("reasoning_content") or ""
             tc_str = json.dumps(msg.get("tool_calls", []), ensure_ascii=False) if msg.get("tool_calls") else ""
             parts.append(f"<|{role}|>\n{reasoning}\n{content}\n{tc_str}")

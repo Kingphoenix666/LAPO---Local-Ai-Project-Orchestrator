@@ -28,6 +28,7 @@ from lapo.models import (
 from lapo.ui.dialogs import FinalReviewDialog, ManualApprovalDialog, RecoveryDialog
 from lapo.ui.terminal_approval_dialog import TerminalApprovalDialog
 from lapo.ui.treeview_helpers import TreeviewEnhancer, attach_tree_scrollbars
+from lapo.ui.window_focus import focus_modal_window, restore_root_for_modal
 def fetch_models_async(win: Any, preferred_model_id: Optional[str] = None) -> None:
     url = win.var_api_url.get().strip()
     key = win.var_api_key.get().strip()
@@ -124,7 +125,9 @@ def bridge_manual_approval(
         if win._closing or not win.root.winfo_exists():
             done.set()
             return
+        restore_root_for_modal(win.root)
         dlg = ManualApprovalDialog(win.root, win.theme, phase, suite)
+        focus_modal_window(dlg)
         win.root.wait_window(dlg)
         holder["res"] = dlg.result
         done.set()
@@ -138,7 +141,9 @@ def bridge_final_review(win: Any, report_dict: Dict[str, Any], report_md: str) -
         if win._closing or not win.root.winfo_exists():
             done.set()
             return
+        restore_root_for_modal(win.root)
         dlg = FinalReviewDialog(win.root, win.theme, report_dict, report_md)
+        focus_modal_window(dlg)
         win.root.wait_window(dlg)
         holder["res"] = dlg.result
         done.set()
@@ -153,7 +158,9 @@ def bridge_terminal_approval(win: Any, request: TerminalApprovalRequest) -> Tupl
         if win._closing or not win.root.winfo_exists():
             done.set()
             return
+        restore_root_for_modal(win.root)
         dlg = TerminalApprovalDialog(win.root, win.theme, request)
+        focus_modal_window(dlg)
         win.root.wait_window(dlg)
         holder["res"] = dlg.result
         done.set()

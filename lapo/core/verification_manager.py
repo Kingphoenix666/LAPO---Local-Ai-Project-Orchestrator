@@ -34,6 +34,7 @@ from lapo.core.worktree_inspector import (
     resolve_executable,
     strip_ansi,
 )
+from lapo.core.verification_cache import VerificationCache
 from lapo.events import EventBus, EventType
 from lapo.models import (
     VerificationCommandResult,
@@ -386,6 +387,116 @@ class VerificationManager:
         )
         return res
 
+    def _get_verification_cache(self) -> VerificationCache:
+        cache = getattr(self, "_verification_cache", None)
+        if cache is None:
+            cache = VerificationCache(self.config.orchestrator_dir / "verification_cache.json")
+            self._verification_cache = cache
+        return cache
+    def get_test_inventory(
+        self,
+        locked_files: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        fp = self.compute_worktree_fingerprint()
+        return self._get_verification_cache().build_test_inventory(
+            self.workspace_root,
+            current_fingerprint=fp,
+            locked_files=locked_files,
+        )
+    def _run_command_with_cache(
+        self,
+        cmd: str,
+        allowlist: List[str],
+        *,
+        phase_id: int,
+        worktree_fingerprint: str,
+        timeout_s: Optional[int] = None,
+        use_cache: bool = True,
+        log_prefix: str = "VERIFY",
+    ) -> VerificationCommandResult:
+        cache = self._get_verification_cache()
+        if use_cache:
+            hit = cache.lookup_command(cmd, worktree_fingerprint)
+            if hit is not None:
+                self.events.emit(
+                    EventType.LOG,
+                    f"[{log_prefix} CACHE HIT Phase {phase_id}] Reusing passed result for `{cmd}` "
+                    f"(unchanged worktree fingerprint {worktree_fingerprint[:12]}).",
+                    level="success",
+                )
+                prev_out = str(hit.get("stdout_preview") or "").strip()
+                header = f"[CACHE HIT — unchanged workspace fingerprint {worktree_fingerprint[:12]}]"
+                combined_out = f"{header}\n{prev_out}" if prev_out else header
+                return VerificationCommandResult(
+                    command=cmd,
+                    exit_code=0,
+                    passed=True,
+                    stdout=combined_out,
+                    stderr="",
+                    duration_s=0.0,
+                )
+        self.events.emit(EventType.LOG, f"[{log_prefix} Phase {phase_id}] Running: {cmd}")
+        try:
+            res = self.run_single_allowed_command(cmd, allowlist, timeout_s=timeout_s)
+        except Exception as err:
+            res = VerificationCommandResult(
+                command=cmd,
+                exit_code=-1,
+                passed=False,
+                stdout="",
+                stderr=strip_ansi(str(err)),
+                duration_s=0.0,
+            )
+        cache.record_command(
+            cmd,
+            worktree_fingerprint,
+            phase_id,
+            passed=res.passed,
+            exit_code=res.exit_code,
+            stdout=res.stdout,
+            stderr=res.stderr,
+            duration_s=res.duration_s,
+        )
+        return res
+    def _select_targeted_test_commands(self, modified_files: Optional[List[str]]) -> List[Tuple[str, int]]:
+        """Select ONLY tests/typechecks directly related to modified files in intermediate phases."""
+        if not modified_files:
+            return []
+        cmds: List[Tuple[str, int]] = []
+        seen: set[str] = set()
+        ts_modified = False
+        vitest_targets: List[str] = []
+        for rel in modified_files:
+            p = (self.workspace_root / rel).resolve()
+            if not p.is_file():
+                continue
+            try:
+                rel_posix = p.relative_to(self.workspace_root).as_posix()
+            except ValueError:
+                continue
+            fname = p.name
+            low = fname.lower()
+            if (low.startswith("test_") or low.endswith("_test.py")) and low.endswith(".py"):
+                parent_rel = p.parent.relative_to(self.workspace_root).as_posix() or "."
+                cmd = f"python -m unittest discover -s {parent_rel} -p {fname} -v"
+                if cmd not in seen:
+                    seen.add(cmd)
+                    cmds.append((cmd, 120))
+            if low.endswith((".ts", ".tsx")):
+                ts_modified = True
+            if low.endswith((".test.ts", ".test.tsx", ".test.js", ".spec.ts", ".spec.tsx", ".spec.js")):
+                vitest_targets.append(rel_posix)
+        if ts_modified and (self.workspace_root / "tsconfig.json").is_file() and (
+            self.workspace_root / "node_modules" / "typescript" / "bin" / "tsc"
+        ).is_file():
+            cmds.append(("npx tsc --noEmit", 120))
+        if vitest_targets and (self.workspace_root / "node_modules" / "vitest" / "vitest.mjs").is_file():
+            for vt in vitest_targets[:6]:
+                cmd = f"npx vitest run {vt}"
+                if cmd not in seen:
+                    seen.add(cmd)
+                    cmds.append((cmd, 120))
+        return cmds
     def _has_python_test_files(self) -> bool:
         for root_dir, dirnames, filenames in os.walk(self.workspace_root):
             dirnames[:] = [d for d in sorted(dirnames) if d not in IGNORED_WALK_DIRS]
@@ -398,6 +509,9 @@ class VerificationManager:
         self,
         phase_id: int,
         modified_files: Optional[List[str]] = None,
+        *,
+        is_final_phase: Optional[bool] = None,
+        use_cache: bool = True,
     ) -> VerificationSuiteResult:
         fp = self.compute_worktree_fingerprint()
         results: List[VerificationCommandResult] = []
@@ -474,22 +588,37 @@ class VerificationManager:
                 )
 
         auto_cmds: List[Tuple[str, int]] = []
-        if self._has_python_test_files():
-            auto_cmds.append(("python -m unittest discover -v", 120))
-        if (self.workspace_root / "tsconfig.json").is_file() and (
-            self.workspace_root / "node_modules" / "typescript" / "bin" / "tsc"
-        ).is_file():
-            auto_cmds.append(("npx tsc --noEmit", 120))
-        if (self.workspace_root / "node_modules" / "vitest" / "vitest.mjs").is_file():
-            auto_cmds.append(("npx vitest run", 120))
-        if (self.workspace_root / "go.mod").is_file() and shutil.which("go"):
-            auto_cmds.append(("go test ./...", 120))
-        if (self.workspace_root / "Cargo.toml").is_file() and shutil.which("cargo"):
-            auto_cmds.append(("cargo check", 180))
-
+        if is_final_phase is False:
+            auto_cmds = self._select_targeted_test_commands(modified_files)
+            self.events.emit(
+                EventType.LOG,
+                f"[AUTO-VERIFY Phase {phase_id}] Targeted intermediate verification "
+                f"({len(targets)} file check(s), {len(auto_cmds)} targeted suite(s); full regression deferred to final phase).",
+                level="info",
+            )
+        else:
+            if self._has_python_test_files():
+                auto_cmds.append(("python -m unittest discover -v", 120))
+            if (self.workspace_root / "tsconfig.json").is_file() and (
+                self.workspace_root / "node_modules" / "typescript" / "bin" / "tsc"
+            ).is_file():
+                auto_cmds.append(("npx tsc --noEmit", 120))
+            if (self.workspace_root / "node_modules" / "vitest" / "vitest.mjs").is_file():
+                auto_cmds.append(("npx vitest run", 120))
+            if (self.workspace_root / "go.mod").is_file() and shutil.which("go"):
+                auto_cmds.append(("go test ./...", 120))
+            if (self.workspace_root / "Cargo.toml").is_file() and shutil.which("cargo"):
+                auto_cmds.append(("cargo check", 180))
         for cmd, timeout_val in auto_cmds:
-            self.events.emit(EventType.LOG, f"[AUTO-VERIFY Phase {phase_id}] Running: {cmd}")
-            res = self.run_single_allowed_command(cmd, [cmd], timeout_s=timeout_val)
+            res = self._run_command_with_cache(
+                cmd,
+                [cmd],
+                phase_id=phase_id,
+                worktree_fingerprint=fp,
+                timeout_s=timeout_val,
+                use_cache=use_cache,
+                log_prefix="AUTO-VERIFY",
+            )
             results.append(res)
             if not res.passed:
                 all_passed = False
@@ -527,13 +656,21 @@ class VerificationManager:
         phase_id: int,
         commands: List[str],
         modified_files: Optional[List[str]] = None,
+        *,
+        is_final_phase: Optional[bool] = None,
+        use_cache: bool = True,
     ) -> VerificationSuiteResult:
         fp = self.compute_worktree_fingerprint()
         clean_cmds = [c.strip() for c in commands if c and c.strip()]
 
         if not clean_cmds:
             if self.config.unattended_auto_verify:
-                return self.run_auto_verification(phase_id, modified_files=modified_files)
+                return self.run_auto_verification(
+                    phase_id,
+                    modified_files=modified_files,
+                    is_final_phase=is_final_phase,
+                    use_cache=use_cache,
+                )
             suite = VerificationSuiteResult(
                 phase_id=phase_id,
                 status="manual_required",
@@ -555,18 +692,14 @@ class VerificationManager:
         allowlist = list(self.config.allowed_commands) + clean_cmds
 
         for cmd in clean_cmds:
-            self.events.emit(EventType.LOG, f"[VERIFY Phase {phase_id}] Running: {cmd}")
-            try:
-                res = self.run_single_allowed_command(cmd, allowlist)
-            except Exception as err:
-                res = VerificationCommandResult(
-                    command=cmd,
-                    exit_code=-1,
-                    passed=False,
-                    stdout="",
-                    stderr=strip_ansi(str(err)),
-                    duration_s=0.0,
-                )
+            res = self._run_command_with_cache(
+                cmd,
+                allowlist,
+                phase_id=phase_id,
+                worktree_fingerprint=fp,
+                use_cache=use_cache,
+                log_prefix="VERIFY",
+            )
             results.append(res)
             if not res.passed:
                 all_passed = False

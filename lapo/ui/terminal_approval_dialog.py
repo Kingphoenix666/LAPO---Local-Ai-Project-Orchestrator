@@ -10,6 +10,8 @@ from tkinter import ttk
 from typing import Tuple
 from lapo.core.terminal_runner import AUTO_APPROVE_LOW_RISK_NOTE_TOKEN, TerminalApprovalRequest
 from lapo.ui.theme_manager import ThemeManager
+from lapo.ui.window_focus import center_window_safely, focus_modal_window, restore_root_for_modal
+
 class TerminalApprovalDialog(tk.Toplevel):
     """Modal fail-closed approval prompt for Full Access shell commands."""
     def __init__(
@@ -24,9 +26,10 @@ class TerminalApprovalDialog(tk.Toplevel):
         self.result: Tuple[bool, str] = (False, "Denied by user (dialog closed)")
         self.var_reason = tk.StringVar(value="")
         self.title(f"LAPO \u2014 Approve Terminal Command [{request.risk_level} RISK]")
+        root = restore_root_for_modal(parent) or parent.winfo_toplevel()
         self.theme.style_toplevel(self)
-        self.transient(parent)
-        self.grab_set()
+        self.transient(root)
+        self.after_idle(lambda: (center_window_safely(self, parent), focus_modal_window(self)))
         width, height = 760, 480
         self.minsize(640, 400)
         self._center_on_parent(parent, width, height)

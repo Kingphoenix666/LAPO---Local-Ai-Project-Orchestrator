@@ -49,7 +49,10 @@ from lapo.core.turn_executor import (
 )
 from lapo.core.usage_ledger import UsageLedger
 from lapo.core.verification_manager import VerificationManager
+from lapo.core.multimodal import VISION_UNAVAILABLE, VISION_UNKNOWN
+from lapo.core.verification_cache import VisualEvidenceStore
 from lapo.events import EventBus, EventType
+from lapo.models import atomic_write_json, read_json_safe
 from lapo.models import PhaseDefinition, VerificationSuiteResult, utc_now_iso
 from lapo.tools.inline_file_writer import extract_text_tool_calls
 from lapo.tools.workspace_tools import TOOLS_SCHEMA, WorkspaceTools
@@ -116,12 +119,93 @@ class ProjectOrchestrator:
             on_busy_end=self.backup_manager.end_busy,
             stop_event=self._stop_event,
             terminal_approval_callback=self.terminal_approval_callback,
+            get_vision_capability=lambda: getattr(self.adapter, "vision_capability", VISION_UNKNOWN),
+            on_visual_check_skipped=self.record_unverified_visual_task,
+            get_active_modified_files=self._get_active_modified_files,
+            get_is_final_phase=self._is_active_phase_final,
+            get_model_name=lambda: self.config.model_name,
+            lookup_visual_evidence=self._lookup_visual_evidence,
+            on_image_attached=self._record_pending_visual_attachment,
         )
 
         self._phase_transitioned_this_turn = False
         self._project_finished = False
         self._messages: List[Dict[str, Any]] = []
         self._system_prompt: str = ""
+        self._unverified_visual_tasks: List[Dict[str, Any]] = []
+        self._unverified_visual_path = self.config.orchestrator_dir / "unverified_visual_checks.json"
+        self.visual_evidence_store = VisualEvidenceStore(self.config.orchestrator_dir / "visual_evidence.json")
+        self._turn_attached_images: List[Dict[str, Any]] = []
+
+    def _get_active_modified_files(self) -> List[str]:
+        try:
+            return list(self.phase_manager.get_active_phase().created_or_modified_files)
+        except Exception:
+            return []
+
+    def _is_active_phase_final(self) -> Optional[bool]:
+        plan = getattr(self.phase_manager, "plan", None)
+        if plan is None:
+            return None
+        try:
+            active = self.phase_manager.get_active_phase()
+            rem = [p.id for p in plan.phases if p.id not in plan.completed_phase_ids and p.id != active.id]
+            return len(rem) == 0
+        except Exception:
+            return None
+
+    def _lookup_visual_evidence(self, sha256: str, task: str, model_name: str) -> Optional[Dict[str, Any]]:
+        return self.visual_evidence_store.lookup(sha256, task, model_name)
+
+    def _record_pending_visual_attachment(self, attachment: Dict[str, Any]) -> None:
+        self._turn_attached_images.append(
+            {
+                "source": attachment.get("source", "workspace"),
+                "path": attachment.get("path", ""),
+                "question": attachment.get("question", ""),
+                "sha256": attachment.get("sha256", ""),
+            }
+        )
+    def _load_unverified_visual_tasks(self) -> None:
+        raw = read_json_safe(self._unverified_visual_path, default=[])
+        self._unverified_visual_tasks = list(raw) if isinstance(raw, list) else []
+    def record_unverified_visual_task(self, entry: Dict[str, Any]) -> None:
+        try:
+            active = self.phase_manager.get_active_phase()
+            phase_id = active.id
+            phase_name = active.name
+        except Exception:
+            phase_id = 0
+            phase_name = ""
+        item = {
+            "phase_id": int(entry.get("phase_id") or phase_id),
+            "phase_name": str(entry.get("phase_name") or phase_name),
+            "source": str(entry.get("source") or "workspace"),
+            "path": str(entry.get("path") or ""),
+            "question": str(entry.get("question") or ""),
+            "sha256": str(entry.get("sha256") or ""),
+            "reason": str(entry.get("reason") or "vision_unavailable"),
+            "status": str(entry.get("status") or "unverified_vision_unavailable"),
+            "model": self.config.model_name,
+            "timestamp": utc_now_iso(),
+        }
+        dedup_key = (item["phase_id"], item["source"], item["path"], item["reason"])
+        for existing in self._unverified_visual_tasks:
+            ek = (
+                int(existing.get("phase_id") or 0),
+                str(existing.get("source") or "workspace"),
+                str(existing.get("path") or ""),
+                str(existing.get("reason") or ""),
+            )
+            if ek == dedup_key:
+                existing.update(item)
+                break
+        else:
+            self._unverified_visual_tasks.append(item)
+        try:
+            atomic_write_json(self._unverified_visual_path, self._unverified_visual_tasks)
+        except Exception:
+            pass
 
     @property
     def is_running(self) -> bool:
@@ -336,6 +420,7 @@ class ProjectOrchestrator:
             )
 
         if resume:
+            self._load_unverified_visual_tasks()
             plan = self.phase_manager.load()
             if plan is None:
                 raise RuntimeError("Cannot resume: no saved phase_execution_plan.json found.")
@@ -351,6 +436,9 @@ class ProjectOrchestrator:
         else:
             if not raw_phases:
                 raise ValueError("Cannot start a new run without phase definitions.")
+            self._unverified_visual_tasks = []
+            self._turn_attached_images = []
+            self.visual_evidence_store.reset()
             plan = self.phase_manager.create_plan(raw_phases)
 
         self.events.emit(
@@ -392,12 +480,23 @@ class ProjectOrchestrator:
             engine_version=inspection.engine_version,
             strata_metrics_snapshot=self.adapter.fetch_strata_metrics(),
         )
+        vis_cap = getattr(inspection, "vision_capability", VISION_UNKNOWN)
+        vis_src = getattr(inspection, "vision_source", None) or "unknown"
         self.events.emit(
             EventType.LOG,
             f"[ENGINE] Version: {inspection.engine_version or 'unknown'} | "
-            f"State: {inspection.engine_state} | Detected Context: {inspection.detected_context_tokens}",
+            f"State: {inspection.engine_state} | Detected Context: {inspection.detected_context_tokens} | "
+            f"Vision: {vis_cap} ({vis_src})",
             level="info",
         )
+        if vis_cap == VISION_UNAVAILABLE:
+            self.events.emit(
+                EventType.LOG,
+                f"[VISION NOTICE] Active model '{self.config.model_name}' reported text-only capability "
+                f"({vis_src}). Any visual inspection step will be logged in red as skipped and recorded "
+                "as unverified without stopping the project.",
+                level="warning",
+            )
         return plan
 
     def run(
@@ -471,6 +570,34 @@ class ProjectOrchestrator:
                 if result.was_stopped:
                     self.events.emit(EventType.STATUS, "Execution stopped cleanly by user.", level="warning")
                     break
+                if getattr(result, "vision_stripped_images", 0) > 0:
+                    self._turn_attached_images.clear()
+                    self.record_unverified_visual_task(
+                        {
+                            "source": "api_payload",
+                            "path": f"({result.vision_stripped_images} attached image(s))",
+                            "reason": getattr(result, "vision_fallback_reason", None) or "vision_unavailable",
+                            "status": f"unverified_{getattr(result, 'vision_fallback_reason', None) or 'vision_unavailable'}",
+                        }
+                    )
+                elif self._turn_attached_images and not getattr(result, "watchdog_triggered", False):
+                    raw_reply = str((result.message or {}).get("content") or (result.message or {}).get("reasoning_content") or "")
+                    try:
+                        pid = self.phase_manager.get_active_phase().id
+                    except Exception:
+                        pid = 0
+                    for att in self._turn_attached_images:
+                        if att.get("sha256"):
+                            self.visual_evidence_store.record(
+                                phase_id=pid,
+                                source=str(att.get("source") or "workspace"),
+                                path=str(att.get("path") or ""),
+                                sha256=str(att.get("sha256") or ""),
+                                task=str(att.get("question") or ""),
+                                model_name=self.config.model_name,
+                                summary=raw_reply or "Visual inspection completed.",
+                            )
+                    self._turn_attached_images.clear()
 
                 raw_msg = result.message
                 reasoning_str = raw_msg.get("reasoning_content") or ""

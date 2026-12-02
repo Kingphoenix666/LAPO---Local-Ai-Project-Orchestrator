@@ -14,7 +14,14 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from lapo.config import RuntimeConfig
+from lapo.core.multimodal import (
+    VISION_UNAVAILABLE,
+    VISION_UNKNOWN,
+    ImageDecodeError,
+    encode_image_for_vision,
+)
 from lapo.core.terminal_runner import TerminalApprovalCallback
+from lapo.core.verification_cache import is_test_or_mock_path
 from lapo.events import EventBus, EventType
 from lapo.models import atomic_write_text
 from lapo.tools.inline_file_writer import extract_inline_file_blocks
@@ -80,6 +87,13 @@ class WorkspaceTools:
         on_busy_end: Optional[Callable[[], None]] = None,
         stop_event: Optional[threading.Event] = None,
         terminal_approval_callback: Optional[TerminalApprovalCallback] = None,
+        get_vision_capability: Optional[Callable[[], str]] = None,
+        on_visual_check_skipped: Optional[Callable[[Dict[str, Any]], None]] = None,
+        get_active_modified_files: Optional[Callable[[], List[str]]] = None,
+        get_is_final_phase: Optional[Callable[[], Optional[bool]]] = None,
+        get_model_name: Optional[Callable[[], str]] = None,
+        lookup_visual_evidence: Optional[Callable[[str, str, str], Optional[Dict[str, Any]]]] = None,
+        on_image_attached: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> None:
         self.config = config
         self.workspace_root = config.workspace_dir.resolve()
@@ -96,9 +110,17 @@ class WorkspaceTools:
         self._on_busy_end = on_busy_end
         self._stop_event = stop_event
         self._terminal_approval_callback = terminal_approval_callback
+        self._get_vision_capability = get_vision_capability or (lambda: VISION_UNKNOWN)
+        self._on_visual_check_skipped = on_visual_check_skipped
+        self._get_active_modified_files = get_active_modified_files or (lambda: [])
+        self._get_is_final_phase = get_is_final_phase or (lambda: None)
+        self._get_model_name = get_model_name or (lambda: self.config.model_name)
+        self._lookup_visual_evidence = lookup_visual_evidence
+        self._on_image_attached = on_image_attached
 
         self.compaction_lock: bool = False
         self.compaction_signal_text: str = ""
+        self._pending_image_attachments: List[Dict[str, Any]] = []
 
     # ------------------------------------------------------------------
     # Delegated Security & Guard Wrappers (100% backward-compatible)
@@ -486,6 +508,171 @@ class WorkspaceTools:
             ensure_ascii=False,
         )
 
+    def consume_pending_image_attachments(self) -> List[Dict[str, Any]]:
+        """Drain and return queued vision image attachments for the active turn."""
+        items = list(self._pending_image_attachments)
+        self._pending_image_attachments.clear()
+        return items
+    def _handle_inspect_image(self, args: Dict[str, Any]) -> str:
+        rel_raw = str(args.get("path", "") or "").strip()
+        if not rel_raw:
+            return json.dumps({"error": "Image path cannot be empty."}, ensure_ascii=False)
+        source = str(args.get("source") or "workspace").strip().lower()
+        if source not in ("workspace", "skills"):
+            return json.dumps(
+                {"error": f"Invalid source '{source}'. Must be 'workspace' or 'skills'."},
+                ensure_ascii=False,
+            )
+        if source == "skills":
+            target, rel_posix = self._resolve_skills_path(rel_raw, allow_root=False)
+        else:
+            target, rel_posix = self._resolve_workspace_path(rel_raw, allow_root=False)
+        if not target.is_file():
+            hint = ""
+            if source == "workspace" and self.skills_root is not None:
+                try:
+                    s_target, _ = self._resolve_skills_path(rel_raw, allow_root=False)
+                    if s_target.is_file():
+                        hint = " Found matching file in Skills directory; retry with source='skills'."
+                except Exception:
+                    pass
+            return json.dumps(
+                {"error": f"Image file not found in {source}: {rel_posix}.{hint}"},
+                ensure_ascii=False,
+            )
+        max_dim = int(args.get("max_dim") or 1280)
+        question = str(args.get("question") or "").strip()[:400]
+        try:
+            encoded = encode_image_for_vision(target, max_dim=max_dim)
+        except ImageDecodeError as err:
+            self.events.emit(
+                EventType.LOG,
+                f"[IMAGE DECODE ERROR] Failed to validate {source}:{rel_posix}: {err}",
+                data={"source": source, "path": rel_posix, "error_kind": "image_decode_error"},
+                level="error",
+            )
+            return json.dumps(
+                {
+                    "error": f"IMAGE_DECODE_ERROR: {err}",
+                    "error_code": "IMAGE_DECODE_ERROR",
+                    "verified": False,
+                    "source": source,
+                    "path": rel_posix,
+                    "note": "Image file is corrupted or unreadable and was NOT sent to the model. Fix/regenerate it before retrying.",
+                },
+                ensure_ascii=False,
+            )
+        except ValueError as err:
+            return json.dumps({"error": str(err)}, ensure_ascii=False)
+        vis_cap = str(self._get_vision_capability() or VISION_UNKNOWN)
+        if vis_cap == VISION_UNAVAILABLE:
+            entry = {
+                "source": source,
+                "path": rel_posix,
+                "question": question,
+                "sha256": encoded.get("sha256", ""),
+                "reason": "vision_unavailable",
+                "status": "unverified_vision_unavailable",
+            }
+            if self._on_visual_check_skipped is not None:
+                try:
+                    self._on_visual_check_skipped(entry)
+                except Exception:
+                    pass
+            self.events.emit(
+                EventType.LOG,
+                f"[VISION UNAVAILABLE] Skipped visual test for {source}:{rel_posix} because active model "
+                "does not support vision. Continuing remaining phases without stopping.",
+                data=entry,
+                level="error",
+            )
+            return json.dumps(
+                {
+                    "status": "vision_unavailable",
+                    "verified": False,
+                    "source": source,
+                    "path": rel_posix,
+                    "sha256": encoded.get("sha256", ""),
+                    "width": encoded["width"],
+                    "height": encoded["height"],
+                    "reason": "Active model does not support vision input.",
+                    "note": (
+                        "Visual inspection was SKIPPED and is NOT verified. Do NOT claim visual verification passed. "
+                        "Continue completing non-visual tasks and clearly mention this unverified visual check."
+                    ),
+                },
+                ensure_ascii=False,
+            )
+        force_recheck = bool(args.get("force_recheck", False))
+        model_id = str(self._get_model_name() or self.config.model_name or "")
+        if not force_recheck and self._lookup_visual_evidence is not None and encoded.get("sha256"):
+            prev_ev = self._lookup_visual_evidence(encoded["sha256"], question, model_id)
+            if prev_ev is not None:
+                self.events.emit(
+                    EventType.LOG,
+                    f"[VISION CACHE HIT] Reusing verified inspection for {source}:{rel_posix} "
+                    f"(sha256={encoded['sha256'][:12]}, same task & model).",
+                    level="info",
+                )
+                return json.dumps(
+                    {
+                        "status": "visual_evidence_reused",
+                        "verified": True,
+                        "source": source,
+                        "path": rel_posix,
+                        "sha256": encoded["sha256"],
+                        "previous_phase_id": prev_ev.get("phase_id"),
+                        "previous_summary": prev_ev.get("summary", ""),
+                        "note": (
+                            "This exact image (same SHA-256) was already visually inspected for the same task "
+                            "by this model. Reusing previous evidence to save context; pass force_recheck=true "
+                            "if you need a fresh visual pass."
+                        ),
+                    },
+                    ensure_ascii=False,
+                )
+
+        attachment = {
+            "source": source,
+            "path": rel_posix,
+            "question": question,
+            "sha256": encoded.get("sha256", ""),
+            "data_url": encoded["data_url"],
+            "mime_type": encoded["mime_type"],
+            "width": encoded["width"],
+            "height": encoded["height"],
+            "encoded_bytes": encoded["encoded_bytes"],
+            "resized": encoded["resized"],
+        }
+        self._pending_image_attachments.append(attachment)
+        if self._on_image_attached is not None:
+            try:
+                self._on_image_attached(attachment)
+            except Exception:
+                pass
+        dim_lbl = f"{encoded['width']}x{encoded['height']}" if encoded["width"] and encoded["height"] else "raw"
+        self.events.emit(
+            EventType.LOG,
+            f"[VISION] Attached {source}:{rel_posix} ({encoded['mime_type']}, {dim_lbl}, {encoded['encoded_bytes']:,} B)",
+            level="info",
+        )
+        return json.dumps(
+            {
+                "status": "image_attached",
+                "source": source,
+                "path": rel_posix,
+                "sha256": encoded.get("sha256", ""),
+                "mime_type": encoded["mime_type"],
+                "width": encoded["width"],
+                "height": encoded["height"],
+                "orig_width": encoded["orig_width"],
+                "orig_height": encoded["orig_height"],
+                "encoded_bytes": encoded["encoded_bytes"],
+                "resized": encoded["resized"],
+                "note": "Image attached in the immediate user message for direct visual inspection.",
+            },
+            ensure_ascii=False,
+        )
     def _handle_read_skill(self, args: Dict[str, Any]) -> str:
         target, rel_posix = self._resolve_skills_path(args["path"], allow_root=False)
         if not target.is_file():
@@ -577,12 +764,36 @@ class WorkspaceTools:
             if name == "search_text":
                 return self._handle_search_text(args)
             if name == "write_file":
+                pre_exists = False
+                rel_check = ""
+                try:
+                    t_pre, rel_check = self._resolve_workspace_path(args["path"], allow_root=False)
+                    pre_exists = t_pre.exists()
+                except Exception:
+                    pass
                 res = self._perform_safe_write(
                     args["path"],
                     args["content"],
                     source="write_file",
                     allow_shrink=bool(args.get("allow_shrink", False)),
                 )
+                if not pre_exists and rel_check and is_test_or_mock_path(rel_check):
+                    locked_tests = [
+                        d.get("path")
+                        for d in self.lock_manager.list_locks_dicts()
+                        if d.get("path") and is_test_or_mock_path(str(d.get("path")))
+                    ]
+                    if locked_tests and isinstance(res, dict):
+                        res["test_reuse_advisory"] = (
+                            f"New test/mock file '{rel_check}' created while {len(locked_tests)} locked test file(s) "
+                            f"already exist (e.g. {', '.join(str(x) for x in locked_tests[:4])}). "
+                            "Ensure this covers genuinely new behavior and does not duplicate existing suites."
+                        )
+                        self.events.emit(
+                            EventType.LOG,
+                            f"[TEST GUARD ADVISORY] {res['test_reuse_advisory']}",
+                            level="warning",
+                        )
                 return json.dumps(res, ensure_ascii=False)
             if name == "patch_file":
                 return self._handle_patch_file(args)
@@ -640,6 +851,8 @@ class WorkspaceTools:
                 return json.dumps({"skills_path": rel_posix, "entries": entries}, ensure_ascii=False)
             if name == "read_skill":
                 return self._handle_read_skill(args)
+            if name == "inspect_image":
+                return self._handle_inspect_image(args)
             if name == "lock_file":
                 target, rel_posix = self._resolve_workspace_path(args["path"])
                 if not target.is_file():
@@ -657,7 +870,11 @@ class WorkspaceTools:
                 )
             if name == "run_checks":
                 suite = self.verification_manager.run_phase_checks(
-                    self._get_active_phase_id(), self._get_active_verification_commands()
+                    self._get_active_phase_id(),
+                    self._get_active_verification_commands(),
+                    modified_files=self._get_active_modified_files(),
+                    is_final_phase=self._get_is_final_phase(),
+                    use_cache=not bool(args.get("force_rerun", False)),
                 )
                 return json.dumps(suite.to_dict(), indent=2, ensure_ascii=False)
             if name == "run_terminal":

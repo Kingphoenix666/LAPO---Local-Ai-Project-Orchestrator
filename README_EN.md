@@ -119,6 +119,12 @@ python -m unittest discover -s tests -v
 | **Automatic Unload could not be confirmed** | Not all OpenAI-compatible servers expose an HTTP unload endpoint. Unload directly in your server UI/CLI if HTTP 404/501 is returned. |
 ---
 ## 9. Release Highlights & Verified Benchmarks
+### What's New in v1.3.1
+- **Windows 11 Modal Focus & Minimized-Root Recovery (`lapo/ui/window_focus.py`):** Restores minimized windows using explicit 64-bit Win32 `ctypes` calls, rescues `-32000` coordinates, and focuses `Final Review`, `Manual Approval`, and `Terminal Approval` dialogs cleanly above active apps.
+- **Auto Vision Detection, Local Decode Guard & Smart 400/422 Handling:** Detects vision strictly from `/props` and `/v1/models` metadata, validates images locally before API calls, eliminates 5×20s blind retries on deterministic 4xx errors, preserves images in `journal.json` for vision resume, and logs skipped visual steps under `Unverified Visual Checks` in the final report.
+- **Fingerprint Verification Cache & Targeted Intermediate Verification:** Caches verified passes in `.orchestrator/verification_cache.json` (invalidated on any source/test/config edit) and defers full project-wide regression suites to the final phase.
+- **Intelligent Handoff, Test Inventory & Visual Evidence Reuse:** Injects `Runtime Capabilities`, `Test Inventory`, and `Visual Evidence` (`(SHA-256 + task + model)` cache with `force_recheck=true`) into Phase Handoffs alongside a non-blocking `[TEST GUARD ADVISORY]`.
+- **Automated Test Suite:** Expanded to **119 passing tests** (`+20` new `v1.3.1` tests) with full backward compatibility for `v1.3.0` saved plans and backups.
 ### What's New in v1.3.0
 - **Multi-Profile Terminal Engine (`Restricted`, `Approved Full Access`, `Trusted Full Access`)** with per-phase LOW-risk auto-approve shortcut, Windows Job Object / POSIX process-tree cleanup, secret redaction, locked-file `quarantine`/`auto_restore`, and JSONL audit (`lapo audit`).
 - **Atomic Snapshots & Journaled Rollback / Roll-Forward** with Phase Milestones (ready to resume at step 0 of the next phase), Periodic diffs, `Latest Active [Stop & Save]` checkpoints, automatic `pre_rollback` safety snapshots, and one-click **Rollback & Resume**.

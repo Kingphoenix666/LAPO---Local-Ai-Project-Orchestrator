@@ -1,11 +1,11 @@
 # Local AI Project Orchestrator (LAPO)
 **Turn local LLMs (Strata, llama.cpp, LM Studio, vLLM) into reliable, unattended, multi-phase engineering agents.**
 
-[![Version](https://img.shields.io/badge/Version-1.3.0-2f81f7?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-1.3.1-2f81f7?style=flat-square)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-2ea043?style=flat-square)](#quick-start)
 [![Interfaces](https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-d29922?style=flat-square)](#quick-start)
-[![Tests](https://img.shields.io/badge/Automated%20Tests-100%20Passed-238636?style=flat-square)](tests/)
+[![Tests](https://img.shields.io/badge/Automated%20Tests-119%20Passed-238636?style=flat-square)](tests/)
 
 [**English Documentation (README_EN.md)**](README_EN.md) • [**مستندات کامل فارسی (README_FA.md)**](README_FA.md) • [**Security Model**](SECURITY.md) • [**Changelog**](CHANGELOG.md)
 
@@ -27,6 +27,7 @@ Both the **Desktop GUI (`Tkinter`/`ttk`)** and the **Headless Terminal CLI (`lap
 | **KV-Cache-Preserving Compaction** | Counts tokens via `POST /tokenize`, keeps tool schemas intact during in-stream compaction, embeds top-level symbols in append-only write receipts, and resets history cleanly on the active phase. |
 | **SHA-256 File Locks & Repair** | Finalized phase outputs are locked and verified with SHA-256. Controlled repair requires explicit user `Unlock` and re-verification of the owning phase. |
 | **Dual File-Writing & Guards** | Supports native tool calls (`write_file`, `patch_file` with missing-replacement guard) and unescaped `<file path="...">...</file>` blocks, plus Thought Watchdog, Anti-Thrashing, and Read/Probe Stall guards. |
+| **Vision Inspection & Smart Verification** | Native `inspect_image` with local decode guard, auto vision capability detection, non-destructive text-only fallback (preserving `journal.json`), fingerprint-keyed verification cache, targeted intermediate checks, and `(SHA-256 + task + model)` visual evidence reuse. |
 | **Crash Recovery & Token Ledger** | Checkpoint-aware `Recover / Resume` picker, non-double-counted Read/Think/Write reports (`JSON` + `Markdown`), Strata `/metrics` telemetry, and verified model unload. |
 ---
 ## Architecture Overview
@@ -47,6 +48,15 @@ Both the **Desktop GUI (`Tkinter`/`ttk`)** and the **Headless Terminal CLI (`lap
              | POST /tokenize • Unload  |      | 3 Profiles • JobObj • Audit   |
              +--------------------------+      +-------------------------------+
 ```
+---
+## What's New in v1.3.1 (Reliability, Vision & Smart Verification Update)
+LAPO `1.3.1` delivers five targeted reliability and efficiency upgrades on top of `1.3.0` with full backward compatibility:
+- **Windows 11 Minimized-Window & Modal Focus Fix:** New 64-bit Win32 `window_focus.py` automatically restores minimized LAPO windows, rescues `-32000` off-screen coordinates, bypasses background foreground locks, and brings `Final Project Review`, `Manual Approval`, and `Terminal Approval` dialogs cleanly to the front.
+- **Vision Capability Detection & Honest Fallback:** Auto-detects vision support from `/props` and `/v1/models` metadata (never guessing by model name). On text-only models, visual checks are logged in red as skipped without halting the project, recorded under `Unverified Visual Checks` in the final report, and original images remain preserved in `journal.json` for vision-capable resume.
+- **Local Image Decode Guard & Smart HTTP 400/422 Handling:** Validates images locally before upload so corrupted files fail immediately with `IMAGE_DECODE_ERROR` without disabling vision or triggering 5×20s blind retry loops on deterministic client errors (`NonRetryableAPIError`).
+- **Fingerprint Verification Cache & Targeted Intermediate Checks:** Caches passed checks in `.orchestrator/verification_cache.json` keyed by `(command + worktree fingerprint + runtime)` and invalidates automatically on any source/test/config edit. Intermediate phases run targeted verification and defer full project-wide regression (`unittest discover` / `vitest` / `go test`) to the final phase.
+- **Intelligent Handoff, Test Inventory & Visual Evidence Reuse:** Injects `Runtime Capabilities`, `Test Inventory`, and `Verified Visual Evidence` into Phase Handoffs, adds a non-blocking `[TEST GUARD ADVISORY]` against duplicate test suites, and reuses identical `(SHA-256 + task + model)` visual inspections (with `force_recheck=true` override).
+> **Verified Quality:** **119/119** automated tests passing (`python -m pytest -q`), including 20 new `v1.3.1` regression tests and live Windows 11 validation with both text-only and vision-enabled Strata models.
 ---
 ## What's New in v1.3.0 (Major Update)
 LAPO `1.3.0` is a major platform upgrade introducing **Multi-Profile Terminal Execution**, **Atomic Snapshots with Journaled Rollback / Roll-Forward**, **Live Mid-Run Settings**, and an **upgraded Desktop GUI**.
@@ -87,7 +97,7 @@ python lapo_app.py audit --workspace ./my_workspace --limit 20
 # Send a live instruction to Phase 2 while the model is running
 python lapo_app.py request --workspace ./my_workspace --phase 2 --prompt "Add boundary validation"
 ```
-### Run Automated Test Suite (100 Tests)
+### Run Automated Test Suite (119 Tests)
 ```bash
 python -m pytest -q
 # or
