@@ -50,7 +50,7 @@ from lapo.core.turn_executor import (
 from lapo.core.usage_ledger import UsageLedger
 from lapo.core.verification_manager import VerificationManager
 from lapo.core.multimodal import VISION_UNAVAILABLE, VISION_UNKNOWN
-from lapo.core.verification_cache import VisualEvidenceStore
+from lapo.core.verification_cache import VisualEvidenceStore, build_model_cache_identity
 from lapo.events import EventBus, EventType
 from lapo.models import atomic_write_json, read_json_safe
 from lapo.models import PhaseDefinition, VerificationSuiteResult, utc_now_iso
@@ -154,8 +154,20 @@ class ProjectOrchestrator:
         except Exception:
             return None
 
+    def _current_visual_model_identity(self, model_name_override: Optional[str] = None) -> str:
+        model_id = (model_name_override or self.config.model_name or "").strip()
+        meta = getattr(self.adapter, "last_model_metadata", None)
+        rev = meta.get("revision") if isinstance(meta, dict) else None
+        quant = meta.get("quantization") if isinstance(meta, dict) else None
+        return build_model_cache_identity(
+            self.config.api_base_url,
+            model_id,
+            revision=rev,
+            quantization=quant,
+        )
     def _lookup_visual_evidence(self, sha256: str, task: str, model_name: str) -> Optional[Dict[str, Any]]:
-        return self.visual_evidence_store.lookup(sha256, task, model_name)
+        ident = self._current_visual_model_identity(model_name)
+        return self.visual_evidence_store.lookup(sha256, task, ident)
 
     def _record_pending_visual_attachment(self, attachment: Dict[str, Any]) -> None:
         self._turn_attached_images.append(
@@ -580,23 +592,33 @@ class ProjectOrchestrator:
                             "status": f"unverified_{getattr(result, 'vision_fallback_reason', None) or 'vision_unavailable'}",
                         }
                     )
-                elif self._turn_attached_images and not getattr(result, "watchdog_triggered", False):
-                    raw_reply = str((result.message or {}).get("content") or (result.message or {}).get("reasoning_content") or "")
-                    try:
-                        pid = self.phase_manager.get_active_phase().id
-                    except Exception:
-                        pid = 0
-                    for att in self._turn_attached_images:
-                        if att.get("sha256"):
-                            self.visual_evidence_store.record(
-                                phase_id=pid,
-                                source=str(att.get("source") or "workspace"),
-                                path=str(att.get("path") or ""),
-                                sha256=str(att.get("sha256") or ""),
-                                task=str(att.get("question") or ""),
-                                model_name=self.config.model_name,
-                                summary=raw_reply or "Visual inspection completed.",
-                            )
+                elif self._turn_attached_images:
+                    raw_msg_ev = result.message or {}
+                    final_content = str(raw_msg_ev.get("content") or "").strip()
+                    finish_reason = str(getattr(result, "finish_reason", "") or "").strip().lower()
+                    has_meaningful_text = len(final_content) >= 5
+                    turn_completed_ok = (
+                        not getattr(result, "was_stopped", False)
+                        and not getattr(result, "watchdog_triggered", False)
+                        and finish_reason not in ("error", "interrupted", "cancelled", "stopped", "length")
+                    )
+                    if turn_completed_ok and has_meaningful_text:
+                        try:
+                            pid = self.phase_manager.get_active_phase().id
+                        except Exception:
+                            pid = 0
+                        model_ident = self._current_visual_model_identity()
+                        for att in self._turn_attached_images:
+                            if att.get("sha256"):
+                                self.visual_evidence_store.record(
+                                    phase_id=pid,
+                                    source=str(att.get("source") or "workspace"),
+                                    path=str(att.get("path") or ""),
+                                    sha256=str(att.get("sha256") or ""),
+                                    task=str(att.get("question") or ""),
+                                    model_name=model_ident,
+                                    summary=final_content,
+                                )
                     self._turn_attached_images.clear()
 
                 raw_msg = result.message
