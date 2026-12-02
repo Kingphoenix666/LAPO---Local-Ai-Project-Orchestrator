@@ -545,6 +545,20 @@ class WorkspaceTools:
         try:
             encoded = encode_image_for_vision(target, max_dim=max_dim)
         except ImageDecodeError as err:
+            decode_entry = {
+                "source": source,
+                "path": rel_posix,
+                "question": question,
+                "sha256": "",
+                "reason": "image_decode_error",
+                "status": "unverified_image_decode_error",
+                "detail": str(err)[:240],
+            }
+            if self._on_visual_check_skipped is not None:
+                try:
+                    self._on_visual_check_skipped(decode_entry)
+                except Exception:
+                    pass
             self.events.emit(
                 EventType.LOG,
                 f"[IMAGE DECODE ERROR] Failed to validate {source}:{rel_posix}: {err}",
