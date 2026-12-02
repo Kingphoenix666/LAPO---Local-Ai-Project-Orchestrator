@@ -34,7 +34,11 @@ from lapo.core.worktree_inspector import (
     resolve_executable,
     strip_ansi,
 )
-from lapo.core.verification_cache import VerificationCache
+from lapo.core.verification_cache import (
+    VerificationCache,
+    is_cacheable_verification_command,
+    runner_runtime_fingerprint,
+)
 from lapo.events import EventBus, EventType
 from lapo.models import (
     VerificationCommandResult,
@@ -409,23 +413,27 @@ class VerificationManager:
         allowlist: List[str],
         *,
         phase_id: int,
-        worktree_fingerprint: str,
+        worktree_fingerprint: Optional[str] = None,
         timeout_s: Optional[int] = None,
         use_cache: bool = True,
         log_prefix: str = "VERIFY",
     ) -> VerificationCommandResult:
         cache = self._get_verification_cache()
-        if use_cache:
-            hit = cache.lookup_command(cmd, worktree_fingerprint)
+        allow_custom = bool(getattr(self.config, "allow_custom_verification_cache", False))
+        cacheable, cache_reason = is_cacheable_verification_command(cmd, allow_custom_cache=allow_custom)
+        fp_before = self.compute_worktree_fingerprint()
+        rt_fp = runner_runtime_fingerprint(cmd)
+        if use_cache and cacheable:
+            hit = cache.lookup_command(cmd, fp_before, runtime_fp=rt_fp)
             if hit is not None:
                 self.events.emit(
                     EventType.LOG,
                     f"[{log_prefix} CACHE HIT Phase {phase_id}] Reusing passed result for `{cmd}` "
-                    f"(unchanged worktree fingerprint {worktree_fingerprint[:12]}).",
+                    f"(unchanged worktree fingerprint {fp_before[:12]}).",
                     level="success",
                 )
                 prev_out = str(hit.get("stdout_preview") or "").strip()
-                header = f"[CACHE HIT — unchanged workspace fingerprint {worktree_fingerprint[:12]}]"
+                header = f"[CACHE HIT — unchanged workspace fingerprint {fp_before[:12]}]"
                 combined_out = f"{header}\n{prev_out}" if prev_out else header
                 return VerificationCommandResult(
                     command=cmd,
@@ -435,6 +443,12 @@ class VerificationManager:
                     stderr="",
                     duration_s=0.0,
                 )
+        elif use_cache and not cacheable:
+            self.events.emit(
+                EventType.LOG,
+                f"[{log_prefix} CACHE BYPASS Phase {phase_id}] `{cmd}` not cached ({cache_reason}).",
+                level="info",
+            )
         self.events.emit(EventType.LOG, f"[{log_prefix} Phase {phase_id}] Running: {cmd}")
         try:
             res = self.run_single_allowed_command(cmd, allowlist, timeout_s=timeout_s)
@@ -447,16 +461,26 @@ class VerificationManager:
                 stderr=strip_ansi(str(err)),
                 duration_s=0.0,
             )
-        cache.record_command(
-            cmd,
-            worktree_fingerprint,
-            phase_id,
-            passed=res.passed,
-            exit_code=res.exit_code,
-            stdout=res.stdout,
-            stderr=res.stderr,
-            duration_s=res.duration_s,
-        )
+        fp_after = self.compute_worktree_fingerprint()
+        if cacheable and fp_after == fp_before:
+            cache.record_command(
+                cmd,
+                fp_before,
+                phase_id,
+                passed=res.passed,
+                exit_code=res.exit_code,
+                stdout=res.stdout,
+                stderr=res.stderr,
+                duration_s=res.duration_s,
+                runtime_fp=rt_fp,
+            )
+        elif cacheable and fp_after != fp_before:
+            self.events.emit(
+                EventType.LOG,
+                f"[{log_prefix} CACHE SKIP Phase {phase_id}] `{cmd}` modified workspace "
+                f"({fp_before[:10]} -> {fp_after[:10]}); result not cached for prior fingerprint.",
+                level="warning",
+            )
         return res
     def _select_targeted_test_commands(self, modified_files: Optional[List[str]]) -> List[Tuple[str, int]]:
         """Select ONLY tests/typechecks directly related to modified files in intermediate phases."""
@@ -635,10 +659,11 @@ class VerificationManager:
                 )
             )
 
+        final_fp = self.compute_worktree_fingerprint()
         suite = VerificationSuiteResult(
             phase_id=phase_id,
             status="passed" if all_passed else "failed",
-            worktree_fingerprint=fp,
+            worktree_fingerprint=final_fp,
             command_results=results,
             manual_approved=False,
         )
@@ -706,10 +731,11 @@ class VerificationManager:
                 err_preview = strip_ansi(res.stderr or res.stdout or f"exit_code={res.exit_code}").strip()[:300]
                 self.events.emit(EventType.LOG, f"[VERIFY FAILED Phase {phase_id}] `{cmd}` -> {err_preview}", level="error")
 
+        final_fp = self.compute_worktree_fingerprint()
         suite = VerificationSuiteResult(
             phase_id=phase_id,
             status="passed" if all_passed else "failed",
-            worktree_fingerprint=fp,
+            worktree_fingerprint=final_fp,
             command_results=results,
             manual_approved=False,
         )
