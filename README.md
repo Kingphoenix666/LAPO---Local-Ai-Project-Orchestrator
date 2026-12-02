@@ -10,7 +10,7 @@
 [**English Documentation (README_EN.md)**](README_EN.md) • [**مستندات کامل فارسی (README_FA.md)**](README_FA.md) • [**Security Model**](SECURITY.md) • [**Changelog**](CHANGELOG.md)
 
 
-<img width="2560" height="1392" alt="LAPO_V1 3 0" src="https://github.com/user-attachments/assets/4af1672a-288f-4a45-a05c-9593222b1da3" />
+<img width="2560" height="1392" alt="LAPO_V1 3 1" src="https://github.com/user-attachments/assets/ac4e4d44-8011-454a-9ee8-ed5dd2ddd0bd" />
 
 
 ---
