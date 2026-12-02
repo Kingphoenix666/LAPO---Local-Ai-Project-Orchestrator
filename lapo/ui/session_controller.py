@@ -28,7 +28,7 @@ from lapo.models import (
 from lapo.ui.dialogs import FinalReviewDialog, ManualApprovalDialog, RecoveryDialog
 from lapo.ui.terminal_approval_dialog import TerminalApprovalDialog
 from lapo.ui.treeview_helpers import TreeviewEnhancer, attach_tree_scrollbars
-from lapo.ui.window_focus import focus_modal_window, restore_root_for_modal
+from lapo.ui.window_focus import center_window_safely, focus_modal_window, restore_root_for_modal
 def fetch_models_async(win: Any, preferred_model_id: Optional[str] = None) -> None:
     url = win.var_api_url.get().strip()
     key = win.var_api_key.get().strip()
@@ -228,10 +228,15 @@ def _prompt_resume_source(
     Scrollable checkpoint picker for Recover / Resume.
     Returns "__CURRENT__" for current workspace, a snapshot_id, or None if canceled.
     """
+    try:
+        root_state = str(win.root.state()).lower()
+    except Exception:
+        root_state = "normal"
+    if root_state in ("iconic", "withdrawn"):
+        restore_root_for_modal(win.root)
     dlg = tk.Toplevel(win.root)
     dlg.title("LAPO \u2014 Recover / Resume Point")
     win.theme.style_toplevel(dlg)
-    dlg.grab_set()
     dlg.geometry("840x480")
     dlg.minsize(680, 360)
     chosen: Dict[str, Optional[str]] = {"value": None}
@@ -322,6 +327,8 @@ def _prompt_resume_source(
                 _on_select()
                 break
     dlg.bind("<Escape>", lambda _e: dlg.destroy())
+    center_window_safely(dlg, win.root, 840, 480)
+    focus_modal_window(dlg)
     win.root.wait_window(dlg)
     return chosen["value"]
 def resume_saved_session(win: Any, skip_source_picker: bool = False) -> None:
