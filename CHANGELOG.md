@@ -2,6 +2,15 @@
 
 All notable changes to **Local AI Project Orchestrator (LAPO)** are documented in this file.
 
+## [1.3.2] - 2026-12-02
+### Fixed
+- **Verification Cache Safety (`lapo/core/verification_cache.py`, `lapo/core/verification_manager.py`):** Restricts default caching to explicitly recognized local, reproducible runners, rejects shell chaining/redirection and integration/external commands without opt-in, recomputes `worktree_fingerprint` both before and after execution (skipping cache reuse when a command mutates the workspace), and includes test runner identity in the cache key.
+- **Visual Evidence Integrity (`lapo/core/orchestrator.py`, `lapo/core/verification_cache.py`):** Records visual evidence only after completed, non-interrupted turns with meaningful final text content (eliminating fallback placeholders), and keys model identity by sanitized API endpoint + exact model ID + optional revision/quantization metadata without credentials.
+- **Unverified Image Decode Tracking (`lapo/tools/workspace_tools.py`):** Routes local `IMAGE_DECODE_ERROR` failures through unverified visual task tracking (`unverified_image_decode_error`) into `unverified_visual_checks.json` and final JSON/Markdown reports without marking vision unavailable.
+- **Resume Modal Focus (`lapo/ui/session_controller.py`):** Connects the Resume checkpoint picker to `center_window_safely` and `focus_modal_window`, removes duplicate `grab_set()`, and restores root only when `iconic` or `withdrawn`.
+- **Strict Vision Metadata Matching (`lapo/adapters/strata_adapter.py`):** Prevents falling back to the first `/v1/models` entry when the configured model ID does not match, keeping capability `UNKNOWN` unless authoritative metadata matches.
+### Added
+- **v1.3.2 Regression Tests:** Added 5 focused regression test suites (`test_v132_cache_safety.py`, `test_v132_visual_evidence.py`, `test_v132_unverified_decode.py`, `test_v132_resume_modal_focus.py`, `test_v132_vision_metadata_matching.py`), bringing automated tests to **129 passed**.
 ## [1.3.1] - 2026-12-02
 ### Added
 - **Multimodal Vision Tool (`inspect_image`) & Visual Evidence Reuse:** Added `lapo/core/multimodal.py` and `VisualEvidenceStore` (`.orchestrator/visual_evidence.json`) to attach resized workspace/skills images safely, validate PNG/JPEG/WEBP structure locally before API calls, and reuse verified visual evidence keyed by `(image SHA-256 + inspection task + model)` with a `force_recheck=true` escape hatch.

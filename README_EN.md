@@ -119,6 +119,10 @@ python -m unittest discover -s tests -v
 | **Automatic Unload could not be confirmed** | Not all OpenAI-compatible servers expose an HTTP unload endpoint. Unload directly in your server UI/CLI if HTTP 404/501 is returned. |
 ---
 ## 9. Release Highlights & Verified Benchmarks
+### What's New in v1.3.2
+- **Verification Cache Safety:** Restricts default caching to recognized local runners, rejects external/integration commands without opt-in, verifies pre/post-command fingerprints, and keys runner identity.
+- **Visual Evidence Integrity & Decode Tracking:** Records visual evidence only on meaningful completed replies with sanitized endpoint + model ID (no credentials), and records local `IMAGE_DECODE_ERROR` in unverified visual checks and final reports.
+- **Strict Vision Model Matching & Resume Modal Focus:** Keeps capability `UNKNOWN` on `/v1/models` ID mismatch and wires the Resume picker cleanly to shared modal focus helpers (**129 passing tests**).
 ### What's New in v1.3.1
 - **Windows 11 Modal Focus & Minimized-Root Recovery (`lapo/ui/window_focus.py`):** Restores minimized windows using explicit 64-bit Win32 `ctypes` calls, rescues `-32000` coordinates, and focuses `Final Review`, `Manual Approval`, and `Terminal Approval` dialogs cleanly above active apps.
 - **Auto Vision Detection, Local Decode Guard & Smart 400/422 Handling:** Detects vision strictly from `/props` and `/v1/models` metadata, validates images locally before API calls, eliminates 5×20s blind retries on deterministic 4xx errors, preserves images in `journal.json` for vision resume, and logs skipped visual steps under `Unverified Visual Checks` in the final report.

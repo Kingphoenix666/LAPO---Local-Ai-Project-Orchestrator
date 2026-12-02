@@ -1,11 +1,11 @@
 # Local AI Project Orchestrator (LAPO)
 **Turn local LLMs (Strata, llama.cpp, LM Studio, vLLM) into reliable, unattended, multi-phase engineering agents.**
 
-[![Version](https://img.shields.io/badge/Version-1.3.1-2f81f7?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-1.3.2-2f81f7?style=flat-square)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-2ea043?style=flat-square)](#quick-start)
 [![Interfaces](https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-d29922?style=flat-square)](#quick-start)
-[![Tests](https://img.shields.io/badge/Automated%20Tests-119%20Passed-238636?style=flat-square)](tests/)
+[![Tests](https://img.shields.io/badge/Automated%20Tests-129%20Passed-238636?style=flat-square)](tests/)
 
 [**English Documentation (README_EN.md)**](README_EN.md) • [**مستندات کامل فارسی (README_FA.md)**](README_FA.md) • [**Security Model**](SECURITY.md) • [**Changelog**](CHANGELOG.md)
 
@@ -48,6 +48,13 @@ Both the **Desktop GUI (`Tkinter`/`ttk`)** and the **Headless Terminal CLI (`lap
              | POST /tokenize • Unload  |      | 3 Profiles • JobObj • Audit   |
              +--------------------------+      +-------------------------------+
 ```
+---
+## What's New in v1.3.2 (Reliability Hotfix)
+LAPO `1.3.2` is a focused reliability hotfix on top of `1.3.1` with full backward compatibility:
+- **Safer Verification Cache:** Caches only recognized local runners by default, skips integration/external/shell-chained commands without opt-in, checks workspace fingerprint before and after execution, and tracks runner identity.
+- **Visual Evidence Integrity:** Requires completed replies with meaningful content (no fallback placeholders) and scopes model identity by sanitized endpoint + model ID without credentials.
+- **Unverified Image Decode Reporting & Strict Vision Matching:** Tracks local `IMAGE_DECODE_ERROR` in unverified visual checks/reports, keeps vision capability `UNKNOWN` when the configured model ID does not match `/v1/models`, and wires the Resume picker cleanly to shared modal focus helpers.
+> **Verified Quality:** **129 passed, 1 skipped** (`python -m pytest -q`) and full `unittest` suite passing.
 ---
 ## What's New in v1.3.1 (Reliability, Vision & Smart Verification Update)
 LAPO `1.3.1` delivers five targeted reliability and efficiency upgrades on top of `1.3.0` with full backward compatibility:
@@ -97,7 +104,7 @@ python lapo_app.py audit --workspace ./my_workspace --limit 20
 # Send a live instruction to Phase 2 while the model is running
 python lapo_app.py request --workspace ./my_workspace --phase 2 --prompt "Add boundary validation"
 ```
-### Run Automated Test Suite (119 Tests)
+### Run Automated Test Suite (129 Tests)
 ```bash
 python -m pytest -q
 # or
