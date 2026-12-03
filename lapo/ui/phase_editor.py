@@ -32,6 +32,8 @@ class PhaseEditor(ttk.LabelFrame):
             {
                 "name": "Phase 1: Foundation",
                 "prompt": "Design core architecture and shared interfaces for this project.",
+                "phase_mode": "implement",
+                "report_paths": [],
                 "verification_commands": [],
             }
         ]
@@ -59,6 +61,14 @@ class PhaseEditor(ttk.LabelFrame):
 
         self.btn_remove = ttk.Button(bar, text="Remove", command=self.remove_phase)
         self.btn_remove.pack(side="left", padx=(0, 8))
+
+        ttk.Label(bar, text="Mode:", style="Muted.TLabel").pack(side="left", padx=(4, 2))
+        self.mode_var = tk.StringVar(value="implement")
+        self.cmb_mode = ttk.Combobox(
+            bar, textvariable=self.mode_var, values=("implement", "audit", "verify"), width=10, state="readonly"
+        )
+        self.cmb_mode.pack(side="left", padx=(0, 8))
+        self.cmb_mode.bind("<<ComboboxSelected>>", lambda _e: self._save_editors_to_selected())
 
         self.btn_finish = ttk.Button(
             bar,
@@ -213,6 +223,7 @@ class PhaseEditor(ttk.LabelFrame):
         if self._plan_locked or not (0 <= self._selected_index < len(self._phases)):
             return
         self._phases[self._selected_index]["prompt"] = self.prompt_text.get("1.0", "end-1c").strip()
+        self._phases[self._selected_index]["phase_mode"] = self.mode_var.get() or "implement"
         raw_cmds = self.cmds_text.get("1.0", "end-1c").splitlines()
         self._phases[self._selected_index]["verification_commands"] = [
             c.strip() for c in raw_cmds if c.strip()
@@ -233,6 +244,7 @@ class PhaseEditor(ttk.LabelFrame):
 
         self.cmds_text.delete("1.0", "end")
         self.cmds_text.insert("1.0", "\n".join(phase.get("verification_commands", [])))
+        self.mode_var.set(str(phase.get("phase_mode") or "implement"))
 
         if was_locked:
             self.prompt_text.configure(state="disabled")
@@ -312,6 +324,7 @@ class PhaseEditor(ttk.LabelFrame):
         self.btn_remove.configure(state=state)
         self.prompt_text.configure(state=state)
         self.cmds_text.configure(state=state)
+        self.cmb_mode.configure(state="disabled" if locked else "readonly")
 
         if locked:
             self.btn_finish.configure(text="Edit Phases")
@@ -331,6 +344,8 @@ class PhaseEditor(ttk.LabelFrame):
             {
                 "name": p["name"],
                 "prompt": p["prompt"],
+                "phase_mode": str(p.get("phase_mode") or "implement"),
+                "report_paths": list(p.get("report_paths", [])),
                 "verification_commands": list(p.get("verification_commands", [])),
             }
             for p in self._phases
@@ -344,6 +359,8 @@ class PhaseEditor(ttk.LabelFrame):
             {
                 "name": str(p.get("name") or f"Phase {i + 1}"),
                 "prompt": str(p.get("prompt") or ""),
+                "phase_mode": str(p.get("phase_mode") or "implement"),
+                "report_paths": list(p.get("report_paths", [])),
                 "verification_commands": list(p.get("verification_commands", [])),
             }
             for i, p in enumerate(phases)

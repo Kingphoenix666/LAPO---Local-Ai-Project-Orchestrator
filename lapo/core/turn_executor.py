@@ -18,6 +18,8 @@ from lapo.events import EventType
 _SUBSTANTIVE_WORK_TOOLS = (
     "write_file",
     "patch_file",
+    "multi_patch_file",
+    "append_file",
     "restore_backup",
     "run_checks",
     "run_terminal",
@@ -88,6 +90,8 @@ def handle_tool_turn(
     ran_checks = False
     substantive_delete = False
     checks_passed = False
+    ran_terminal = False
+    probe_keys_this_turn: List[Tuple[Any, ...]] = []
     text_results: List[str] = []
 
     for tc in calls:
@@ -145,9 +149,16 @@ def handle_tool_turn(
 
         if isinstance(fn_args, dict):
             if fn_name == "read_file":
-                if is_terminal_log_read_path(str(fn_args.get("path") or "")):
+                r_path = str(fn_args.get("path") or "").strip()
+                if is_terminal_log_read_path(r_path):
                     terminal_log_reads += 1
-            if fn_name in ("write_file", "patch_file", "restore_backup"):
+                else:
+                    probe_keys_this_turn.append(("read_file", r_path, fn_args.get("start_line"), fn_args.get("end_line")))
+            elif fn_name == "search_text":
+                probe_keys_this_turn.append(("search_text", str(fn_args.get("path") or "."), str(fn_args.get("query") or "")))
+            elif fn_name == "run_terminal":
+                ran_terminal = True
+            if fn_name in ("write_file", "patch_file", "multi_patch_file", "append_file", "restore_backup"):
                 p_arg = str(fn_args.get("path") or "").strip()
                 if p_arg:
                     turn_edited_paths.append(p_arg)
@@ -161,6 +172,9 @@ def handle_tool_turn(
                     chk_obj = json.loads(tool_output)
                     if isinstance(chk_obj, dict) and chk_obj.get("status") in ("passed", "auto_verified"):
                         checks_passed = True
+                        orch._last_passed_checks_fp = chk_obj.get("worktree_fingerprint")
+                    else:
+                        orch._last_passed_checks_fp = None
                 except Exception:
                     pass
 
@@ -178,8 +192,32 @@ def handle_tool_turn(
     if checks_passed:
         file_edit_streak.clear()
 
-    thrash_warning = orch._record_edit_and_check_thrashing(file_edit_streak, turn_edited_paths)
+    active_phase = orch.phase_manager.get_active_phase()
+    phase_mode = str(getattr(active_phase, "phase_mode", "implement") or "implement").strip().lower()
+    report_paths = list(getattr(active_phase, "report_paths", []) or [])
+    thrash_warning = orch._record_edit_and_check_thrashing(
+        file_edit_streak,
+        turn_edited_paths,
+        exempt_paths=report_paths if phase_mode == "audit" else None,
+    )
     substantive_edit = substantive_delete or any(orch._is_substantive_path(p) for p in turn_edited_paths)
+    if substantive_edit:
+        orch._last_passed_checks_fp = None
+        checks_passed_idle = False
+    elif ran_terminal and checks_passed_idle and getattr(orch, '_last_passed_checks_fp', None):
+        cur_fp = orch.verification_manager.compute_worktree_fingerprint()
+        if cur_fp != orch._last_passed_checks_fp:
+            orch._last_passed_checks_fp = None
+            checks_passed_idle = False
+    is_duplicate_probe = False
+    if phase_mode == "audit" and probe_keys_this_turn:
+        seen = getattr(orch, "_audit_seen_probes", None)
+        if seen is None:
+            seen = set()
+            orch._audit_seen_probes = seen
+        orch._audit_total_probes = int(getattr(orch, '_audit_total_probes', 0)) + 1
+        is_duplicate_probe = all(k in seen for k in probe_keys_this_turn)
+        seen.update(probe_keys_this_turn)
     exempt_terminal_log_read = (len(turn_tool_names) > 0 and terminal_log_reads == len(turn_tool_names))
     read_probe_streak, checks_passed_idle, stall_warning = orch._update_read_probe_stall(
         read_probe_streak=read_probe_streak,
@@ -189,6 +227,9 @@ def handle_tool_turn(
         checks_passed=checks_passed,
         tool_names=turn_tool_names,
         exempt_terminal_log_read=exempt_terminal_log_read,
+        phase_mode=phase_mode,
+        is_duplicate_probe=is_duplicate_probe,
+        audit_total_probes=int(getattr(orch, '_audit_total_probes', 0)),
     )
 
     def _build_vision_parts(base_text: str) -> List[Dict[str, Any]]:
@@ -278,7 +319,10 @@ def handle_non_tool_turn(
         if suite.status in ("passed", "auto_verified"):
             inline_checks_passed = True
             checks_passed_idle = True
+            orch._last_passed_checks_fp = suite.worktree_fingerprint
             file_edit_streak.clear()
+        else:
+            orch._last_passed_checks_fp = None
         parts.append(
             f"[AUTO-CHECKS Phase {active_phase.id}] status={suite.status}\n"
             f"{json.dumps(suite.to_dict(), indent=2, ensure_ascii=False)}"

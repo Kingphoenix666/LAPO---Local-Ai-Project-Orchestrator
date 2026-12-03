@@ -126,6 +126,9 @@ class ProjectOrchestrator:
             get_model_name=lambda: self.config.model_name,
             lookup_visual_evidence=self._lookup_visual_evidence,
             on_image_attached=self._record_pending_visual_attachment,
+            get_active_phase_mode=lambda: getattr(self.phase_manager.get_active_phase(), "phase_mode", "implement"),
+            get_active_report_paths=lambda: list(getattr(self.phase_manager.get_active_phase(), "report_paths", []) or []),
+            on_audit_violation=self._record_audit_violation,
         )
 
         self._phase_transitioned_this_turn = False
@@ -136,6 +139,10 @@ class ProjectOrchestrator:
         self._unverified_visual_path = self.config.orchestrator_dir / "unverified_visual_checks.json"
         self.visual_evidence_store = VisualEvidenceStore(self.config.orchestrator_dir / "visual_evidence.json")
         self._turn_attached_images: List[Dict[str, Any]] = []
+        self._last_passed_checks_fp: Optional[str] = None
+        self._audit_seen_probes: set = set()
+        self._audit_total_probes: int = 0
+        self._audit_violations: List[Dict[str, Any]] = []
 
     def _get_active_modified_files(self) -> List[str]:
         try:
@@ -168,6 +175,9 @@ class ProjectOrchestrator:
     def _lookup_visual_evidence(self, sha256: str, task: str, model_name: str) -> Optional[Dict[str, Any]]:
         ident = self._current_visual_model_identity(model_name)
         return self.visual_evidence_store.lookup(sha256, task, ident)
+
+    def _record_audit_violation(self, violation: Dict[str, Any]) -> None:
+        self._audit_violations.append(violation)
 
     def _record_pending_visual_attachment(self, attachment: Dict[str, Any]) -> None:
         self._turn_attached_images.append(
@@ -390,9 +400,19 @@ class ProjectOrchestrator:
     def _is_substantive_path(cls, raw_p: str) -> bool:
         return is_substantive_path(raw_p, exempt_prefixes=cls.ANTI_THRASHING_EXEMPT_PREFIXES)
 
-    def _record_edit_and_check_thrashing(self, file_edit_streak: Dict[str, int], paths: List[str]) -> Optional[str]:
+    def _record_edit_and_check_thrashing(
+        self,
+        file_edit_streak: Dict[str, int],
+        paths: List[str],
+        exempt_paths: Optional[List[str]] = None,
+    ) -> Optional[str]:
         return record_edit_and_check_thrashing(
-            self.config, self.events, file_edit_streak, paths, exempt_prefixes=self.ANTI_THRASHING_EXEMPT_PREFIXES
+            self.config,
+            self.events,
+            file_edit_streak,
+            paths,
+            exempt_prefixes=self.ANTI_THRASHING_EXEMPT_PREFIXES,
+            exempt_paths=exempt_paths,
         )
 
     def _update_read_probe_stall(
@@ -405,6 +425,9 @@ class ProjectOrchestrator:
         checks_passed: bool,
         tool_names: List[str],
         exempt_terminal_log_read: bool = False,
+        phase_mode: str = "implement",
+        is_duplicate_probe: bool = False,
+        audit_total_probes: int = 0,
     ) -> Tuple[int, bool, Optional[str]]:
         return update_read_probe_stall(
             self.config,
@@ -416,6 +439,9 @@ class ProjectOrchestrator:
             checks_passed=checks_passed,
             tool_names=tool_names,
             exempt_terminal_log_read=exempt_terminal_log_read,
+            phase_mode=phase_mode,
+            is_duplicate_probe=is_duplicate_probe,
+            audit_total_probes=audit_total_probes,
         )
 
     # ------------------------------------------------------------------
@@ -711,6 +737,10 @@ class ProjectOrchestrator:
                         file_edit_streak.clear()
                         read_probe_streak = 0
                         checks_passed_idle = False
+                        self._last_passed_checks_fp = None
+                        self._audit_seen_probes.clear()
+                        self._audit_total_probes = 0
+                        self._audit_violations.clear()
                         self._messages = self._build_fresh_phase_messages()
                         continue
                 else:

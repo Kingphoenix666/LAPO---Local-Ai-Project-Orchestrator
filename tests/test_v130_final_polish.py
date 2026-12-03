@@ -236,12 +236,24 @@ class TestV130FinalPolish(unittest.TestCase):
             self.assertTrue(orch.config.terminal.trusted_full_access_acknowledged)
             self.assertEqual(orch.config.terminal.command_timeout_s, 300)
             self.assertEqual(orch.config.backup.periodic_interval_value, 15)
+    def _new_tk_root(self) -> tk.Tk:
+        import gc
+        import time
+
+        last_err: Exception | None = None
+        for _ in range(3):
+            try:
+                root = tk.Tk()
+                root.withdraw()
+                return root
+            except tk.TclError as err:
+                last_err = err
+                gc.collect()
+                time.sleep(0.05)
+        self.skipTest(f"Tk display not available in headless environment: {last_err}")
+
     def test_7_treeview_enhancer_zebra_sort_and_autofit(self) -> None:
-        try:
-            root = tk.Tk()
-            root.withdraw()
-        except tk.TclError:
-            self.skipTest("Tk display not available in headless environment")
+        root = self._new_tk_root()
         try:
             tree = ttk.Treeview(root, columns=("phase", "size", "name"), show="headings")
             tree.heading("phase", text="Phase")
@@ -263,19 +275,21 @@ class TestV130FinalPolish(unittest.TestCase):
             fitted_w = enhancer.autofit_column("name")
             self.assertGreater(fitted_w, 140)
         finally:
+            try:
+                root.update_idletasks()
+            except tk.TclError:
+                pass
             root.destroy()
+
     def test_8_read_json_safe_handles_utf8_bom(self) -> None:
         with TemporaryDirectory() as td:
             p = Path(td) / "bom.json"
             p.write_text('{"ok": true, "phase": 1}', encoding="utf-8-sig")
             parsed = read_json_safe(p)
             self.assertEqual(parsed, {"ok": True, "phase": 1})
+
     def test_9_last_column_expands_for_long_row_text(self) -> None:
-        try:
-            root = tk.Tk()
-            root.withdraw()
-        except tk.TclError:
-            self.skipTest("Tk display not available in headless environment")
+        root = self._new_tk_root()
         try:
             tree = ttk.Treeview(root, columns=("phase", "note"), show="headings")
             tree.heading("phase", text="Phase")
@@ -289,6 +303,12 @@ class TestV130FinalPolish(unittest.TestCase):
             self.assertFalse(bool(tree.column("note", "stretch")))
             self.assertGreater(int(tree.column("note", "width")), 600)
         finally:
+            try:
+                root.update_idletasks()
+            except tk.TclError:
+                pass
             root.destroy()
+
+
 if __name__ == "__main__":
     unittest.main()

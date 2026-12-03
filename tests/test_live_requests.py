@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,8 +24,10 @@ class TestLiveRequests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_publish_consume_rename_and_never_overwrite_unconsumed(self) -> None:
+        req_dir = self.ws / ".orchestrator" / "requests"
         req = publish_live_request_file(self.ws, prompt="Add input validation", phase="1", request_id="req-001")
-        self.assertTrue((self.ws / "user_request.json").is_file())
+        self.assertTrue((req_dir / "user_request.json").is_file())
+        self.assertFalse((self.ws / "user_request.json").exists())
 
         # Publishing again while unconsumed must raise FileExistsError
         with self.assertRaises(FileExistsError):
@@ -33,14 +36,31 @@ class TestLiveRequests(unittest.TestCase):
         consumed = self.mgr.poll_once()
         assert consumed is not None
         self.assertEqual(consumed.request_id, req.request_id)
+        self.assertFalse((req_dir / "user_request.json").exists())
         self.assertFalse((self.ws / "user_request.json").exists())
 
-        # Verify renamed file starts with `readed_user_request_`
-        readed_files = list(self.ws.glob("readed_user_request_*.json"))
+        # Verify archived file starts with `readed_user_request_` inside .orchestrator/requests/ and root stays clean
+        self.assertEqual(len(list(self.ws.glob("readed_user_request_*.json"))), 0)
+        readed_files = list(req_dir.glob("readed_user_request_*.json"))
         self.assertEqual(len(readed_files), 1)
 
         # Polling again must ignore `readed_` files completely
         self.assertIsNone(self.mgr.poll_once())
+
+    def test_legacy_root_request_file_is_consumed_and_archived_to_orchestrator(self) -> None:
+        req_dir = self.ws / ".orchestrator" / "requests"
+        legacy_file = self.ws / "user_request.json"
+        legacy_file.write_text(
+            json.dumps({"request_id": "req-legacy", "phase": "active", "prompt": "Legacy root request"}),
+            encoding="utf-8",
+        )
+
+        consumed = self.mgr.poll_once()
+        assert consumed is not None
+        self.assertEqual(consumed.request_id, "req-legacy")
+        self.assertFalse(legacy_file.exists())
+        self.assertEqual(len(list(self.ws.glob("readed_user_request_*.json"))), 0)
+        self.assertEqual(len(list(req_dir.glob("readed_user_request_*.json"))), 1)
 
     def test_phase_routing_and_acknowledgment_gate(self) -> None:
         publish_live_request_file(self.ws, prompt="Fix phase 1", phase="1", request_id="req-p1")

@@ -1,7 +1,9 @@
 """
 Independent background watcher & persistent queue for mid-flight user instructions.
-Monitors `Workspace/user_request.json`, consumes once atomically, and renames to
-`readed_user_request_<timestamp>.json` so requests are never re-read.
+Monitors `.orchestrator/requests/user_request.json` (with fallback support for legacy
+`Workspace/user_request.json`), consumes once atomically, and archives to
+`.orchestrator/requests/readed_user_request_<timestamp>.json` so requests are never re-read
+and the project workspace root stays clean.
 """
 
 from __future__ import annotations
@@ -14,7 +16,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from lapo.config import RuntimeConfig
 from lapo.events import EventBus, EventType
@@ -34,12 +36,13 @@ def publish_live_request_file(
     wait_if_busy_s: float = 2.0,
 ) -> LiveUserRequest:
     """
-    Atomically publish `Workspace/user_request.json` without overwriting an unconsumed request.
+    Atomically publish `.orchestrator/requests/user_request.json` without overwriting an unconsumed request.
     Used by Desktop GUI, CLI (`lapo request`), and automated tests.
     """
     ws = Path(workspace_dir).expanduser().resolve()
-    ws.mkdir(parents=True, exist_ok=True)
-    target = ws / "user_request.json"
+    req_dir = ws / ".orchestrator" / "requests"
+    req_dir.mkdir(parents=True, exist_ok=True)
+    target = req_dir / "user_request.json"
 
     clean_prompt = (prompt or "").strip()
     if not clean_prompt:
@@ -52,7 +55,7 @@ def publish_live_request_file(
 
     if target.exists():
         raise FileExistsError(
-            "An unconsumed 'user_request.json' already exists in the workspace. "
+            "An unconsumed 'user_request.json' already exists in '.orchestrator/requests/'. "
             "Refusing to overwrite it before the orchestrator consumes it."
         )
 
@@ -92,7 +95,26 @@ class LiveRequestManager:
 
     @property
     def canonical_request_file(self) -> Path:
+        return self.config.requests_audit_dir / "user_request.json"
+
+    @property
+    def legacy_request_file(self) -> Path:
         return self.workspace_root / "user_request.json"
+
+    def _find_incoming_request_file(self) -> Optional[Path]:
+        if self.canonical_request_file.is_file():
+            return self.canonical_request_file
+        if self.legacy_request_file.is_file():
+            return self.legacy_request_file
+        return None
+
+    @staticmethod
+    def _move_file_atomic(src: Path, dst: Path) -> None:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.replace(src, dst)
+        except OSError:
+            shutil.move(str(src), str(dst))
 
     # ------------------------------------------------------------------
     # Persistence
@@ -148,28 +170,31 @@ class LiveRequestManager:
             self._stop_event.wait(timeout=max(0.2, self.config.live_request_poll_s))
 
     # ------------------------------------------------------------------
-    # Atomic One-Time Consumption & `readed_` Rename
+    # Atomic One-Time Consumption & `readed_` Archive in .orchestrator/requests/
     # ------------------------------------------------------------------
     def _build_readed_filename(self) -> Path:
+        self.config.requests_audit_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
-        candidate = self.workspace_root / f"readed_user_request_{stamp}.json"
+        candidate = self.config.requests_audit_dir / f"readed_user_request_{stamp}.json"
         counter = 1
         while candidate.exists():
-            candidate = self.workspace_root / f"readed_user_request_{stamp}_{counter}.json"
+            candidate = self.config.requests_audit_dir / f"readed_user_request_{stamp}_{counter}.json"
             counter += 1
         return candidate
 
     def poll_once(self) -> Optional[LiveUserRequest]:
         """
-        Check `Workspace/user_request.json` once.
-        Strictly ignores any file with the `readed_` prefix.
+        Check `.orchestrator/requests/user_request.json` (and legacy `Workspace/user_request.json`) once.
+        Strictly ignores any file with the `readed_` prefix and archives consumed files inside
+        `.orchestrator/requests/` so workspace root remains untouched.
         """
-        src = self.canonical_request_file
-        if not src.is_file():
+        src = self._find_incoming_request_file()
+        if src is None:
             return None
 
         with self._lock:
-            if not src.is_file():
+            src = self._find_incoming_request_file()
+            if src is None:
                 return None
 
             # Retry briefly in case an external editor is mid-write
@@ -199,9 +224,9 @@ class LiveRequestManager:
 
             prompt = str(parsed.get("prompt") or "").strip()
             if not prompt:
-                # Rename empty/invalid request so it does not spin forever
+                # Archive empty/invalid request so it does not spin forever
                 renamed = self._build_readed_filename()
-                os.replace(src, renamed)
+                self._move_file_atomic(src, renamed)
                 return None
 
             req_id = str(
@@ -211,17 +236,9 @@ class LiveRequestManager:
             phase_target = str(parsed.get("phase") or "active").strip()
             ts = str(parsed.get("timestamp") or utc_now_iso())
 
-            # Rename source file to readed_user_request_<timestamp>.json
+            # Move source file directly into .orchestrator/requests/readed_user_request_<timestamp>.json
             readed_path = self._build_readed_filename()
-            os.replace(src, readed_path)
-
-            # Save audit copy inside .orchestrator/requests/
-            self.config.requests_audit_dir.mkdir(parents=True, exist_ok=True)
-            audit_copy = self.config.requests_audit_dir / readed_path.name
-            try:
-                shutil.copy2(readed_path, audit_copy)
-            except Exception:
-                pass
+            self._move_file_atomic(src, readed_path)
 
             # Prevent duplicate ingestion of an already-known request_id
             if req_id in self._requests:

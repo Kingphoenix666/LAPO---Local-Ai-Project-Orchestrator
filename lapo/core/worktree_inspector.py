@@ -141,6 +141,42 @@ def _wrap_powershell_utf8(full_argv: List[str]) -> List[str]:
     return full_argv
 
 
+def snapshot_workspace_files(workspace_root: Path) -> Dict[str, str]:
+    """Return a mapping of relative POSIX file path -> sha256 hex digest for all tracked workspace files."""
+    snap: Dict[str, str] = {}
+    if not workspace_root.is_dir():
+        return snap
+    for root_dir, dirnames, filenames in os.walk(workspace_root):
+        dirnames[:] = [d for d in sorted(dirnames) if d not in IGNORED_WALK_DIRS]
+        for fname in sorted(filenames):
+            if (
+                fname.endswith(".tmp")
+                or fname == "user_request.json"
+                or fname.startswith("readed_user_request_")
+            ):
+                continue
+            p = Path(root_dir) / fname
+            try:
+                rel = p.resolve().relative_to(workspace_root).as_posix()
+                snap[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
+            except Exception:
+                continue
+    return snap
+
+
+def diff_workspace_snapshots(
+    before: Dict[str, str],
+    after: Dict[str, str],
+) -> Dict[str, List[str]]:
+    """Return created, modified, and deleted relative POSIX paths between two workspace snapshots."""
+    before_keys = set(before.keys())
+    after_keys = set(after.keys())
+    created = sorted(after_keys - before_keys)
+    deleted = sorted(before_keys - after_keys)
+    modified = sorted(k for k in (before_keys & after_keys) if before[k] != after[k])
+    return {"created": created, "modified": modified, "deleted": deleted}
+
+
 def compute_worktree_fingerprint(workspace_root: Path) -> str:
     hasher = hashlib.sha256()
     collected: List[Path] = []

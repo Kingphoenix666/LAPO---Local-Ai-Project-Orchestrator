@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import hashlib
 import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
@@ -181,11 +182,13 @@ def sanitize_assistant_message_with_metrics(
                 path_lbl = str(parsed_args.get("path") or "unknown")
                 sym_summary = extract_compact_symbol_summary(c_body, path_lbl=path_lbl)
                 sym_part = f" Top-level symbols: {sym_summary}." if sym_summary else ""
+                c_sha = hashlib.sha256(c_body.encode("utf-8", errors="replace")).hexdigest()[:16]
                 receipt = (
-                    f"[compacted from history: ORCHESTRATOR COMPACTED — Full {len(c_body)}-char "
-                    f"({c_body.count(chr(10)) + 1}-line) content for '{path_lbl}' was ALREADY sent & written to disk intact; "
-                    f"only this chat-history copy was hidden to save context tokens.{sym_part} "
-                    f"Do NOT re-read to verify unless the tool result reported an error. "
+                    f"[compacted from history: ORCHESTRATOR COMPACTED (NOT FILE CONTENT) — "
+                    f"Full {len(c_body)}-char ({c_body.count(chr(10)) + 1}-line, sha256={c_sha}) payload for '{path_lbl}' "
+                    f"was ALREADY sent & written to disk (check tool_result for write status; write success is NOT project verification). "
+                    f"Only this chat-history copy was shortened to save context tokens.{sym_part} "
+                    f"Do NOT re-read to verify the write succeeded unless tool_result reported an error. "
                     f"NEVER copy, echo, or imitate this placeholder text in write_file/patch_file tool calls.]"
                 )
                 compact_args = json.dumps({"path": path_lbl, "content": receipt}, ensure_ascii=False)
@@ -203,11 +206,13 @@ def sanitize_assistant_message_with_metrics(
                     return match.group(0)
                 sym_summary = extract_compact_symbol_summary(body, path_lbl=fpath)
                 sym_part = f" Top-level symbols: {sym_summary}." if sym_summary else ""
+                b_sha = hashlib.sha256(body.encode("utf-8", errors="replace")).hexdigest()[:16]
                 rep = (
-                    f'<file path="{fpath}">[compacted from history: ORCHESTRATOR COMPACTED — Full {len(body)}-char '
-                    f'({body.count(chr(10)) + 1}-line) content was ALREADY sent & written to disk intact; '
-                    f'only this chat-history copy was hidden to save tokens.{sym_part} '
-                    f'Do NOT re-read to verify. NEVER copy, echo, or imitate this placeholder text.]</file>'
+                    f'<file path="{fpath}">[compacted from history: ORCHESTRATOR COMPACTED (NOT FILE CONTENT) — '
+                    f'WRITE STATUS: SUCCESS | {len(body)} chars, {body.count(chr(10)) + 1} lines, sha256={b_sha}. '
+                    f'Content was ALREADY written intact to disk; only this chat-history copy was shortened to save tokens.{sym_part} '
+                    f'Write success alone is NOT project verification. Do NOT re-read solely to prove the write succeeded. '
+                    f'NEVER copy, echo, or imitate this placeholder text.]</file>'
                 )
                 chars_stripped += max(0, len(match.group(0)) - len(rep))
                 return rep
@@ -246,6 +251,7 @@ def record_edit_and_check_thrashing(
     file_edit_streak: Dict[str, int],
     paths: List[str],
     exempt_prefixes: Tuple[str, ...] = ANTI_THRASHING_EXEMPT_PREFIXES,
+    exempt_paths: Optional[List[str]] = None,
 ) -> Optional[str]:
     """Detect repetitive edit/rewrite loops on the same file without passing checks."""
     raw_limit = getattr(config, "max_same_file_edits", 4)
@@ -259,6 +265,10 @@ def record_edit_and_check_thrashing(
             p = p[2:]
         if not is_substantive_path(p, exempt_prefixes=exempt_prefixes):
             continue
+        if exempt_paths:
+            norm_exempt = [str(ep).strip().replace("\\", "/").lstrip("./").rstrip("/") for ep in exempt_paths if str(ep).strip()]
+            if any(p == ep or p.startswith(ep + "/") for ep in norm_exempt):
+                continue
         count = file_edit_streak.get(p, 0) + 1
         file_edit_streak[p] = count
         if count >= threshold and (count - threshold) % 2 == 0:
@@ -293,6 +303,10 @@ def update_read_probe_stall(
     checks_passed: bool,
     tool_names: List[str],
     exempt_terminal_log_read: bool = False,
+    phase_mode: str = "implement",
+    is_duplicate_probe: bool = False,
+    audit_total_probes: int = 0,
+    audit_soft_cap: int = 40,
 ) -> Tuple[int, bool, Optional[str]]:
     """Soft nudge when the model stalls in consecutive read/search/probe turns without editing or closing."""
     if substantive_edit:
@@ -309,9 +323,28 @@ def update_read_probe_stall(
     if not tool_names or "complete_phase" in tool_names:
         return read_probe_streak, checks_passed_idle, None
 
-    new_streak = read_probe_streak + 1
+    mode = str(phase_mode or "implement").strip().lower()
     base_limit = int(raw_limit)
-    effective_limit = min(3, base_limit) if checks_passed_idle else base_limit
+    if mode == "audit" and not checks_passed_idle:
+        if not is_duplicate_probe:
+            if audit_soft_cap > 0 and audit_total_probes >= audit_soft_cap and (audit_total_probes - audit_soft_cap) % 10 == 0:
+                events.emit(
+                    EventType.LOG,
+                    f"[AUDIT SOFT CAP] Reached {audit_total_probes} audit read/probe turns.",
+                    level="warning",
+                )
+                return (
+                    read_probe_streak,
+                    checks_passed_idle,
+                    f"[ORCHESTRATOR AUDIT BUDGET HINT] You have completed {audit_total_probes} audit read/probe turns. "
+                    "Consolidate your verified findings into the report and prepare to call `complete_phase` if coverage is sufficient.",
+                )
+            return read_probe_streak, checks_passed_idle, None
+        new_streak = read_probe_streak + 1
+        effective_limit = base_limit
+    else:
+        new_streak = read_probe_streak + 1
+        effective_limit = min(3, base_limit) if checks_passed_idle else base_limit
 
     if new_streak >= effective_limit and (new_streak - effective_limit) % 2 == 0:
         mode_label = "post-verification" if checks_passed_idle else "read/probe"

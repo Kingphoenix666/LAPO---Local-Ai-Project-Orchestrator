@@ -19,6 +19,8 @@ class ExtractedFileBlock:
     content: str
     format_kind: str  # "xml_file" | "fenced_file"
     allow_shrink: bool = False
+    allow_full_rewrite: bool = False
+    rewrite_reason: str = ""
 
 
 @dataclass
@@ -35,6 +37,8 @@ _XML_FILE_PATTERN = re.compile(
 
 _ATTR_PATH_RE = re.compile(r"""\bpath\s*=\s*["']([^"']+)["']""")
 _ATTR_SHRINK_RE = re.compile(r"""\ballow_shrink\s*=\s*["']?(true|1|yes)["']?""", re.IGNORECASE)
+_ATTR_FULL_REWRITE_RE = re.compile(r"""\ballow_full_rewrite\s*=\s*["']?(true|1|yes)["']?""", re.IGNORECASE)
+_ATTR_REWRITE_REASON_RE = re.compile(r"""\brewrite_reason\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
 
 _FENCE_FILE_PATTERN = re.compile(
     r"```[A-Za-z0-9_+\-\.]*\s+((?:file|path)=[\"']([^\"']+)[\"'][^\n]*)\n(.*?)```",
@@ -85,6 +89,9 @@ def extract_inline_file_blocks(text: str) -> List[ExtractedFileBlock]:
         if not body_stripped or body_stripped.lower() in _INLINE_PLACEHOLDER_BODIES:
             continue
         allow_shrink = bool(_ATTR_SHRINK_RE.search(attr_str))
+        allow_full_rewrite = bool(_ATTR_FULL_REWRITE_RE.search(attr_str))
+        rr_match = _ATTR_REWRITE_REASON_RE.search(attr_str)
+        rewrite_reason = rr_match.group(1).strip() if rr_match else ""
         if rel_path:
             blocks.append(
                 ExtractedFileBlock(
@@ -92,6 +99,8 @@ def extract_inline_file_blocks(text: str) -> List[ExtractedFileBlock]:
                     content=body,
                     format_kind="xml_file",
                     allow_shrink=allow_shrink,
+                    allow_full_rewrite=allow_full_rewrite,
+                    rewrite_reason=rewrite_reason,
                 )
             )
             consumed_spans.append(match.span())
@@ -108,6 +117,9 @@ def extract_inline_file_blocks(text: str) -> List[ExtractedFileBlock]:
         if not body.strip():
             continue
         allow_shrink = bool(_ATTR_SHRINK_RE.search(header_attrs))
+        allow_full_rewrite = bool(_ATTR_FULL_REWRITE_RE.search(header_attrs))
+        rr_match = _ATTR_REWRITE_REASON_RE.search(header_attrs)
+        rewrite_reason = rr_match.group(1).strip() if rr_match else ""
         if rel_path:
             blocks.append(
                 ExtractedFileBlock(
@@ -115,6 +127,8 @@ def extract_inline_file_blocks(text: str) -> List[ExtractedFileBlock]:
                     content=body,
                     format_kind="fenced_file",
                     allow_shrink=allow_shrink,
+                    allow_full_rewrite=allow_full_rewrite,
+                    rewrite_reason=rewrite_reason,
                 )
             )
 

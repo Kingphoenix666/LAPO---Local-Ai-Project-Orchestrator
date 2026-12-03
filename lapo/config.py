@@ -652,6 +652,9 @@ class RuntimeConfig:
     max_errors: Optional[int] = None
     max_same_file_edits: Optional[int] = 4
     max_read_probe_streak: Optional[int] = 6
+    large_file_rewrite_guard_enabled: bool = True
+    large_file_rewrite_min_bytes: int = 15360
+    large_file_rewrite_min_lines: int = 300
     auto_restore_locked_on_terminal: bool = True
 
     # Inference & resilience parameters
@@ -723,6 +726,13 @@ class RuntimeConfig:
             raise ValueError("max_same_file_edits must be >= 0 (use 0 or None to disable).")
         if self.max_read_probe_streak is not None and int(self.max_read_probe_streak) < 0:
             raise ValueError("max_read_probe_streak must be >= 0 (use 0 or None to disable).")
+        self.large_file_rewrite_guard_enabled = bool(self.large_file_rewrite_guard_enabled)
+        self.large_file_rewrite_min_bytes = int(self.large_file_rewrite_min_bytes)
+        self.large_file_rewrite_min_lines = int(self.large_file_rewrite_min_lines)
+        if self.large_file_rewrite_min_bytes < 0:
+            raise ValueError("large_file_rewrite_min_bytes must be >= 0.")
+        if self.large_file_rewrite_min_lines < 0:
+            raise ValueError("large_file_rewrite_min_lines must be >= 0.")
 
     @property
     def server_url(self) -> str:
@@ -835,6 +845,9 @@ class RuntimeConfig:
             "max_errors": self.max_errors,
             "max_same_file_edits": self.max_same_file_edits,
             "max_read_probe_streak": self.max_read_probe_streak,
+            "large_file_rewrite_guard_enabled": self.large_file_rewrite_guard_enabled,
+            "large_file_rewrite_min_bytes": self.large_file_rewrite_min_bytes,
+            "large_file_rewrite_min_lines": self.large_file_rewrite_min_lines,
             "auto_restore_locked_on_terminal": self.auto_restore_locked_on_terminal,
             "temperature": self.temperature,
             "tool_protocol": self.tool_protocol,
@@ -923,6 +936,9 @@ class RuntimeConfig:
                 if "max_read_probe_streak" in data and data["max_read_probe_streak"] is not None
                 else (None if "max_read_probe_streak" in data else 6)
             ),
+            large_file_rewrite_guard_enabled=bool(data.get("large_file_rewrite_guard_enabled", True)),
+            large_file_rewrite_min_bytes=int(data.get("large_file_rewrite_min_bytes", 15360)),
+            large_file_rewrite_min_lines=int(data.get("large_file_rewrite_min_lines", 300)),
             auto_restore_locked_on_terminal=auto_restore,
             temperature=float(data.get("temperature", 0.15)),
             tool_protocol=str(data.get("tool_protocol", "auto")),

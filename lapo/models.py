@@ -109,6 +109,9 @@ class ModelInfo:
         return f"{tag_map[self.availability]} {self.id}{ctx}"
 
 
+SUPPORTED_PHASE_MODES = ("implement", "audit", "verify")
+
+
 class PhaseStatus(str, Enum):
     PENDING = "pending"
     ACTIVE = "active"
@@ -123,6 +126,8 @@ class PhaseDefinition:
     name: str
     prompt: str
     verification_commands: List[str] = field(default_factory=list)
+    phase_mode: str = "implement"
+    report_paths: List[str] = field(default_factory=list)
     status: str = PhaseStatus.PENDING.value
     created_or_modified_files: List[str] = field(default_factory=list)
     locked_outputs: List[str] = field(default_factory=list)
@@ -141,6 +146,8 @@ class PhaseDefinition:
             name=str(data["name"]),
             prompt=str(data["prompt"]),
             verification_commands=list(data.get("verification_commands", [])),
+            phase_mode=str(data.get("phase_mode") or "implement").strip().lower(),
+            report_paths=[str(p).strip().replace("\\", "/") for p in data.get("report_paths", []) if str(p).strip()],
             status=str(data.get("status", PhaseStatus.PENDING.value)),
             created_or_modified_files=list(data.get("created_or_modified_files", [])),
             locked_outputs=list(data.get("locked_outputs", [])),

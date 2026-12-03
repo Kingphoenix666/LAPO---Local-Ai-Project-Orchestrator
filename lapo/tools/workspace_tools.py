@@ -1,7 +1,9 @@
 """
 Confined, lock-aware Workspace & read-only Skills tool executor.
 Shared identically by GUI and CLI sessions.
-Delegates JSON schemas to `tool_schemas.py` and confinement/lock guards to `workspace_security.py`.
+Delegates JSON schemas to `tool_schemas.py`, confinement/lock guards to `workspace_security.py`,
+read-only skills browsing/reading to `skill_manager.py`, mutating file edits & backups to
+`file_edit_tools.py`, and multimodal image inspection to `vision_tools.py`.
 """
 
 from __future__ import annotations
@@ -14,17 +16,12 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from lapo.config import RuntimeConfig
-from lapo.core.multimodal import (
-    VISION_UNAVAILABLE,
-    VISION_UNKNOWN,
-    ImageDecodeError,
-    encode_image_for_vision,
-)
+from lapo.core.multimodal import VISION_UNKNOWN
 from lapo.core.terminal_runner import TerminalApprovalCallback
-from lapo.core.verification_cache import is_test_or_mock_path
+from lapo.core.worktree_inspector import diff_workspace_snapshots, snapshot_workspace_files
 from lapo.events import EventBus, EventType
-from lapo.models import atomic_write_text
-from lapo.tools.inline_file_writer import extract_inline_file_blocks
+from lapo.tools.file_edit_tools import FileEditTools
+from lapo.tools.skill_manager import SkillManager
 from lapo.tools.tool_schemas import (
     COMPACTION_STUB_PREFIX,
     COMPACTION_STUB_PREFIXES,
@@ -37,6 +34,7 @@ from lapo.tools.tool_schemas import (
     SHRINK_GUARD_MIN_EXISTING_BYTES,
     TOOLS_SCHEMA,
 )
+from lapo.tools.vision_tools import VisionTools
 from lapo.tools.workspace_security import (
     backup_existing_file,
     check_no_symlink_escape,
@@ -55,6 +53,7 @@ from lapo.tools.workspace_security import (
 __all__ = [
     "COMPACTION_STUB_PREFIX",
     "COMPACTION_STUB_PREFIXES",
+    "FileEditTools",
     "IGNORED_DIR_NAMES",
     "MUTATING_TOOLS",
     "PLACEHOLDER_MARKERS",
@@ -62,7 +61,9 @@ __all__ = [
     "PROTECTED_ROOT_NAMES",
     "SHRINK_GUARD_MAX_DROP_RATIO",
     "SHRINK_GUARD_MIN_EXISTING_BYTES",
+    "SkillManager",
     "TOOLS_SCHEMA",
+    "VisionTools",
     "WorkspaceTools",
 ]
 
@@ -94,6 +95,9 @@ class WorkspaceTools:
         get_model_name: Optional[Callable[[], str]] = None,
         lookup_visual_evidence: Optional[Callable[[str, str, str], Optional[Dict[str, Any]]]] = None,
         on_image_attached: Optional[Callable[[Dict[str, Any]], None]] = None,
+        get_active_phase_mode: Optional[Callable[[], str]] = None,
+        get_active_report_paths: Optional[Callable[[], List[str]]] = None,
+        on_audit_violation: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> None:
         self.config = config
         self.workspace_root = config.workspace_dir.resolve()
@@ -117,10 +121,20 @@ class WorkspaceTools:
         self._get_model_name = get_model_name or (lambda: self.config.model_name)
         self._lookup_visual_evidence = lookup_visual_evidence
         self._on_image_attached = on_image_attached
+        self._get_active_phase_mode = get_active_phase_mode or (lambda: "implement")
+        self._get_active_report_paths = get_active_report_paths or (lambda: [])
+        self._on_audit_violation = on_audit_violation
 
         self.compaction_lock: bool = False
         self.compaction_signal_text: str = ""
         self._pending_image_attachments: List[Dict[str, Any]] = []
+
+        self.skill_manager = SkillManager(
+            config=self.config,
+            get_skills_root=lambda: self.skills_root,
+        )
+        self.file_edit_tools = FileEditTools(self)
+        self.vision_tools = VisionTools(self)
 
     # ------------------------------------------------------------------
     # Delegated Security & Guard Wrappers (100% backward-compatible)
@@ -169,114 +183,88 @@ class WorkspaceTools:
     def _backup_existing_file(self, target: Path, rel_posix: str) -> Optional[str]:
         return backup_existing_file(self.config, target, rel_posix)
 
+    def _is_path_allowed_in_report_paths(self, rel_posix: str) -> bool:
+        norm = rel_posix.strip().replace("\\", "/").lstrip("./")
+        for rp in self._get_active_report_paths() or []:
+            cand = str(rp).strip().replace("\\", "/").lstrip("./").rstrip("/")
+            if not cand:
+                continue
+            if norm == cand or norm.startswith(cand + "/"):
+                return True
+        return False
+
+    def _enforce_phase_mode_write_policy(self, rel_posix: str, op_name: str) -> None:
+        mode = str(self._get_active_phase_mode() or "implement").strip().lower()
+        if mode in ("audit", "verify") and not self._is_path_allowed_in_report_paths(rel_posix):
+            allowed_list = self._get_active_report_paths() or []
+            raise PermissionError(
+                f"PHASE_MODE_READ_ONLY: Cannot {op_name} '{rel_posix}' while active phase_mode='{mode}'. "
+                f"Allowed writable report_paths: {allowed_list or 'none'}."
+            )
+
     # ------------------------------------------------------------------
-    # Unified Safe Write (Used by both `write_file` and Inline `<file>`)
+    # Delegated File Edit, Vision & Skills Wrappers
     # ------------------------------------------------------------------
+    @staticmethod
+    def _has_line_number_prefix(snippet: str) -> bool:
+        return FileEditTools.has_line_number_prefix(snippet)
+
     def _perform_safe_write(
         self,
         rel_path: str,
         content: str,
         source: str,
         allow_shrink: bool = False,
+        allow_full_rewrite: bool = False,
+        rewrite_reason: str = "",
     ) -> Dict[str, Any]:
-        target, rel_posix = self._resolve_workspace_path(rel_path)
-        self._validate_content_safety(content)
-
-        is_existing = target.is_file()
-        is_placeholder = self._is_placeholder_file(target) if is_existing else False
-
-        allowed, reason = self.lock_manager.check_write_permission(
-            rel_posix,
-            is_existing=is_existing,
-            is_placeholder=is_placeholder,
+        return self.file_edit_tools.perform_safe_write(
+            rel_path,
+            content,
+            source,
+            allow_shrink=allow_shrink,
+            allow_full_rewrite=allow_full_rewrite,
+            rewrite_reason=rewrite_reason,
         )
-        if not allowed:
-            raise PermissionError(reason)
-
-        new_bytes = len(content.encode("utf-8"))
-        if is_existing and not is_placeholder and not allow_shrink:
-            old_bytes = target.stat().st_size
-            min_allowed_bytes = int(old_bytes * (1.0 - SHRINK_GUARD_MAX_DROP_RATIO))
-            if old_bytes >= SHRINK_GUARD_MIN_EXISTING_BYTES and new_bytes < min_allowed_bytes:
-                old_lines = len(target.read_text(encoding="utf-8", errors="replace").splitlines())
-                new_lines = len(content.splitlines())
-                drop_pct = round((1.0 - (new_bytes / old_bytes)) * 100.0, 1)
-                raise ValueError(
-                    f"SHRINK_GUARD_BLOCKED: Refused to overwrite '{rel_posix}' because content shrank by "
-                    f"{drop_pct}% ({old_bytes} bytes / {old_lines} lines -> {new_bytes} bytes / {new_lines} lines). "
-                    "This usually indicates accidental output truncation. Use patch_file for targeted edits, "
-                    'or pass allow_shrink=true (or <file path="..." allow_shrink="true">) if this deletion is intentional.'
-                )
-
-        backup_name = self._backup_existing_file(target, rel_posix) if (is_existing and not is_placeholder) else None
-        atomic_write_text(target, content)
-
-        self.lock_manager.mark_modified(rel_posix)
-        self.lock_manager.record_read(rel_posix)
-        if self._on_file_modified:
-            self._on_file_modified(rel_posix)
-
-        fp = self.verification_manager.compute_worktree_fingerprint()
-        result: Dict[str, Any] = {
-            "status": "ok",
-            "source": source,
-            "path": rel_posix,
-            "bytes_written": new_bytes,
-            "lines_written": len(content.splitlines()),
-            "backup": backup_name,
-            "worktree_fingerprint": fp,
-        }
-        if backup_name:
-            result["restore_hint"] = f"Use restore_backup(path='{rel_posix}', backup_name='{backup_name}') to revert."
-        return result
 
     def extract_and_write_inline_files(self, assistant_text: str) -> Tuple[List[str], List[Dict[str, str]]]:
-        """Extract `<file path="...">...</file>` blocks and write them through the safe pipeline."""
-        if self.compaction_lock or not assistant_text:
-            return [], []
+        return self.file_edit_tools.extract_and_write_inline_files(assistant_text)
 
-        blocks = extract_inline_file_blocks(assistant_text)
-        if not blocks:
-            return [], []
+    def _handle_write_file(self, args: Dict[str, Any]) -> str:
+        return self.file_edit_tools.handle_write_file(args)
 
-        written: List[str] = []
-        errors: List[Dict[str, str]] = []
+    def _handle_patch_file(self, args: Dict[str, Any]) -> str:
+        return self.file_edit_tools.handle_patch_file(args)
 
-        if self._on_busy_start:
-            self._on_busy_start()
-        try:
-            for block in blocks:
-                try:
-                    res = self._perform_safe_write(
-                        block.path,
-                        block.content,
-                        source=block.format_kind,
-                        allow_shrink=block.allow_shrink,
-                    )
-                    written.append(res["path"])
-                    self.events.emit(
-                        EventType.INLINE_FILE_WRITTEN,
-                        f"[AUTO-WRITER] Wrote {res['path']} ({res['bytes_written']} bytes)",
-                        data=res,
-                        level="success",
-                    )
-                except Exception as err:
-                    err_info = {"path": block.path, "error": str(err)}
-                    errors.append(err_info)
-                    self.events.emit(
-                        EventType.LOG,
-                        f"[AUTO-WRITER BLOCKED] {block.path}: {err}",
-                        data=err_info,
-                        level="warning",
-                    )
-        finally:
-            if self._on_busy_end:
-                self._on_busy_end()
+    def _handle_multi_patch_file(self, args: Dict[str, Any]) -> str:
+        return self.file_edit_tools.handle_multi_patch_file(args)
 
-        return written, errors
+    def _handle_append_file(self, args: Dict[str, Any]) -> str:
+        return self.file_edit_tools.handle_append_file(args)
+
+    def _handle_delete_file(self, args: Dict[str, Any]) -> str:
+        return self.file_edit_tools.handle_delete_file(args)
+
+    def _handle_list_backups(self, args: Dict[str, Any]) -> str:
+        return self.file_edit_tools.handle_list_backups(args)
+
+    def _handle_restore_backup(self, args: Dict[str, Any]) -> str:
+        return self.file_edit_tools.handle_restore_backup(args)
+
+    def consume_pending_image_attachments(self) -> List[Dict[str, Any]]:
+        return self.vision_tools.consume_pending_image_attachments()
+
+    def _handle_inspect_image(self, args: Dict[str, Any]) -> str:
+        return self.vision_tools.handle_inspect_image(args)
+
+    def _handle_list_skills(self, args: Dict[str, Any]) -> str:
+        return self.skill_manager.list_skills(args)
+
+    def _handle_read_skill(self, args: Dict[str, Any]) -> str:
+        return self.skill_manager.read_skill(args)
 
     # ------------------------------------------------------------------
-    # Tool Handlers & Dispatcher
+    # Read-Only Workspace & Execution Handlers
     # ------------------------------------------------------------------
     def _handle_list_dir(self, args: Dict[str, Any]) -> str:
         target, rel_posix = self._resolve_workspace_path(args.get("path", "."), allow_root=True)
@@ -312,20 +300,34 @@ class WorkspaceTools:
 
         lines = raw_text.splitlines(keepends=True)
         total_lines = len(lines)
+        if total_lines == 0:
+            return ""
         start_line = args.get("start_line")
         end_line = args.get("end_line")
-        if start_line is not None or end_line is not None:
-            s_idx = max(1, int(start_line or 1)) - 1
-            e_idx = int(end_line) if end_line is not None else total_lines
-            out = "".join(lines[s_idx:e_idx])
-        else:
-            out = raw_text
+        s_idx = max(1, int(start_line or 1)) - 1 if (start_line is not None or end_line is not None) else 0
+        e_idx = min(total_lines, int(end_line)) if end_line is not None else total_lines
+        if s_idx >= total_lines:
+            return f"[END OF FILE: requested start_line={s_idx + 1} exceeds total_lines={total_lines}]"
+        numbered_lines: List[str] = []
+        for line_no, raw_ln in enumerate(lines[s_idx:e_idx], start=s_idx + 1):
+            numbered_lines.append(f"{line_no} | {raw_ln}")
+        out = "".join(numbered_lines)
 
-        if len(out) > self.config.max_tool_output_chars:
-            out = (
-                out[: self.config.max_tool_output_chars]
-                + f"\n...[TRUNCATED AT {self.config.max_tool_output_chars} CHARS | total_lines={total_lines} "
-                f"— use start_line/end_line]..."
+        max_chars = self.config.max_tool_output_chars
+        if len(out) > max_chars:
+            kept: List[str] = []
+            used = 0
+            last_complete = s_idx
+            for offset, ln in enumerate(numbered_lines):
+                if used + len(ln) > max_chars:
+                    break
+                kept.append(ln)
+                used += len(ln)
+                last_complete = s_idx + offset + 1
+            out = "".join(kept) if kept else out[:max_chars]
+            out += (
+                f"\n...[TRUNCATED AT {max_chars} CHARS | last_complete_line={last_complete} "
+                f"| total_lines={total_lines} — use start_line/end_line]..."
             )
         return out
 
@@ -378,353 +380,12 @@ class WorkspaceTools:
 
         return json.dumps({"matches": matches, "truncated": False}, ensure_ascii=False)
 
-    def _handle_patch_file(self, args: Dict[str, Any]) -> str:
-        target, rel_posix = self._resolve_workspace_path(args["path"])
-        if "replacement_snippet" not in args or args.get("replacement_snippet") is None:
-            unexpected = [
-                k for k in args.keys() if k not in ("path", "target_snippet", "replacement_snippet")
-            ]
-            hint = f" Unexpected key(s) received: {unexpected}." if unexpected else ""
-            return json.dumps(
-                {
-                    "error": (
-                        "PATCH_MISSING_REPLACEMENT: Required parameter 'replacement_snippet' is missing or null."
-                        f"{hint} Refusing to patch so 'target_snippet' is not silently deleted. "
-                        'Pass "replacement_snippet" explicitly (use "" only when deletion is intentional).'
-                    )
-                },
-                ensure_ascii=False,
-            )
-        old_str = str(args.get("target_snippet", ""))
-        new_str = str(args["replacement_snippet"])
-
-        is_existing = target.is_file()
-        is_placeholder = self._is_placeholder_file(target) if is_existing else False
-        allowed, reason = self.lock_manager.check_write_permission(
-            rel_posix, is_existing=is_existing, is_placeholder=is_placeholder
-        )
-        if not allowed:
-            raise PermissionError(reason)
-
-        if new_str:
-            self._validate_content_safety(new_str)
-
-        if not is_existing or is_placeholder:
-            atomic_write_text(target, new_str)
-            self.lock_manager.mark_modified(rel_posix)
-            self.lock_manager.record_read(rel_posix)
-            if self._on_file_modified:
-                self._on_file_modified(rel_posix)
-            return json.dumps(
-                {
-                    "status": "created_from_patch" if not is_existing else "overwrote_placeholder",
-                    "path": rel_posix,
-                    "worktree_fingerprint": self.verification_manager.compute_worktree_fingerprint(),
-                },
-                ensure_ascii=False,
-            )
-
-        content = target.read_text(encoding="utf-8", errors="replace")
-        if not old_str or old_str not in content:
-            return json.dumps(
-                {
-                    "error": (
-                        f"target_snippet not found in {rel_posix} (length {len(content)} chars). "
-                        f"Call read_file('{rel_posix}') first, or output the complete file using "
-                        f'<file path="{rel_posix}">...code...</file>.'
-                    )
-                },
-                ensure_ascii=False,
-            )
-
-        updated = content.replace(old_str, new_str, 1)
-        self._validate_content_safety(updated)
-        backup_name = self._backup_existing_file(target, rel_posix)
-        atomic_write_text(target, updated)
-        self.lock_manager.mark_modified(rel_posix)
-        if self._on_file_modified:
-            self._on_file_modified(rel_posix)
-
-        return json.dumps(
-            {
-                "status": "patched",
-                "path": rel_posix,
-                "backup": backup_name,
-                "worktree_fingerprint": self.verification_manager.compute_worktree_fingerprint(),
-            },
-            ensure_ascii=False,
-        )
-
-    def _handle_restore_backup(self, args: Dict[str, Any]) -> str:
-        target, rel_posix = self._resolve_workspace_path(args["path"], allow_root=False)
-        raw_backup = str(args.get("backup_name", "") or "").strip()
-        if not raw_backup or Path(raw_backup).name != raw_backup or "/" in raw_backup or "\\" in raw_backup:
-            raise PermissionError("Invalid backup_name.")
-
-        backups_root = self.config.backups_dir.resolve()
-        backup_candidate = backups_root / raw_backup
-        backup_file = backup_candidate.resolve()
-        try:
-            backup_file.relative_to(backups_root)
-        except ValueError:
-            raise PermissionError("Backup path traversal blocked.")
-        self._check_no_symlink_escape(backups_root, backup_candidate)
-        if not backup_file.is_file():
-            return json.dumps({"error": f"Backup not found: {raw_backup}"}, ensure_ascii=False)
-
-        safe_name = rel_posix.replace("/", "__").replace("\\", "__")
-        if not re.fullmatch(r"\d+_" + re.escape(safe_name), raw_backup):
-            raise PermissionError(f"Backup '{raw_backup}' does not match target path '{rel_posix}'.")
-
-        is_existing = target.is_file()
-        is_placeholder = self._is_placeholder_file(target) if is_existing else False
-        allowed, reason = self.lock_manager.check_write_permission(
-            rel_posix, is_existing=is_existing, is_placeholder=is_placeholder
-        )
-        if not allowed:
-            raise PermissionError(reason)
-
-        restored_content = backup_file.read_text(encoding="utf-8", errors="replace")
-        self._validate_content_safety(restored_content)
-        pre_restore_backup = (
-            self._backup_existing_file(target, rel_posix) if (is_existing and not is_placeholder) else None
-        )
-        atomic_write_text(target, restored_content)
-        self.lock_manager.mark_modified(rel_posix)
-        self.lock_manager.record_read(rel_posix)
-        if self._on_file_modified:
-            self._on_file_modified(rel_posix)
-
-        return json.dumps(
-            {
-                "status": "restored",
-                "path": rel_posix,
-                "restored_from": raw_backup,
-                "previous_state_backup": pre_restore_backup,
-                "bytes_restored": len(restored_content.encode("utf-8")),
-                "lines_restored": len(restored_content.splitlines()),
-                "worktree_fingerprint": self.verification_manager.compute_worktree_fingerprint(),
-            },
-            ensure_ascii=False,
-        )
-
-    def consume_pending_image_attachments(self) -> List[Dict[str, Any]]:
-        """Drain and return queued vision image attachments for the active turn."""
-        items = list(self._pending_image_attachments)
-        self._pending_image_attachments.clear()
-        return items
-    def _handle_inspect_image(self, args: Dict[str, Any]) -> str:
-        rel_raw = str(args.get("path", "") or "").strip()
-        if not rel_raw:
-            return json.dumps({"error": "Image path cannot be empty."}, ensure_ascii=False)
-        source = str(args.get("source") or "workspace").strip().lower()
-        if source not in ("workspace", "skills"):
-            return json.dumps(
-                {"error": f"Invalid source '{source}'. Must be 'workspace' or 'skills'."},
-                ensure_ascii=False,
-            )
-        if source == "skills":
-            target, rel_posix = self._resolve_skills_path(rel_raw, allow_root=False)
-        else:
-            target, rel_posix = self._resolve_workspace_path(rel_raw, allow_root=False)
-        if not target.is_file():
-            hint = ""
-            if source == "workspace" and self.skills_root is not None:
-                try:
-                    s_target, _ = self._resolve_skills_path(rel_raw, allow_root=False)
-                    if s_target.is_file():
-                        hint = " Found matching file in Skills directory; retry with source='skills'."
-                except Exception:
-                    pass
-            return json.dumps(
-                {"error": f"Image file not found in {source}: {rel_posix}.{hint}"},
-                ensure_ascii=False,
-            )
-        max_dim = int(args.get("max_dim") or 1280)
-        question = str(args.get("question") or "").strip()[:400]
-        try:
-            encoded = encode_image_for_vision(target, max_dim=max_dim)
-        except ImageDecodeError as err:
-            decode_entry = {
-                "source": source,
-                "path": rel_posix,
-                "question": question,
-                "sha256": "",
-                "reason": "image_decode_error",
-                "status": "unverified_image_decode_error",
-                "detail": str(err)[:240],
-            }
-            if self._on_visual_check_skipped is not None:
-                try:
-                    self._on_visual_check_skipped(decode_entry)
-                except Exception:
-                    pass
-            self.events.emit(
-                EventType.LOG,
-                f"[IMAGE DECODE ERROR] Failed to validate {source}:{rel_posix}: {err}",
-                data={"source": source, "path": rel_posix, "error_kind": "image_decode_error"},
-                level="error",
-            )
-            return json.dumps(
-                {
-                    "error": f"IMAGE_DECODE_ERROR: {err}",
-                    "error_code": "IMAGE_DECODE_ERROR",
-                    "verified": False,
-                    "source": source,
-                    "path": rel_posix,
-                    "note": "Image file is corrupted or unreadable and was NOT sent to the model. Fix/regenerate it before retrying.",
-                },
-                ensure_ascii=False,
-            )
-        except ValueError as err:
-            return json.dumps({"error": str(err)}, ensure_ascii=False)
-        vis_cap = str(self._get_vision_capability() or VISION_UNKNOWN)
-        if vis_cap == VISION_UNAVAILABLE:
-            entry = {
-                "source": source,
-                "path": rel_posix,
-                "question": question,
-                "sha256": encoded.get("sha256", ""),
-                "reason": "vision_unavailable",
-                "status": "unverified_vision_unavailable",
-            }
-            if self._on_visual_check_skipped is not None:
-                try:
-                    self._on_visual_check_skipped(entry)
-                except Exception:
-                    pass
-            self.events.emit(
-                EventType.LOG,
-                f"[VISION UNAVAILABLE] Skipped visual test for {source}:{rel_posix} because active model "
-                "does not support vision. Continuing remaining phases without stopping.",
-                data=entry,
-                level="error",
-            )
-            return json.dumps(
-                {
-                    "status": "vision_unavailable",
-                    "verified": False,
-                    "source": source,
-                    "path": rel_posix,
-                    "sha256": encoded.get("sha256", ""),
-                    "width": encoded["width"],
-                    "height": encoded["height"],
-                    "reason": "Active model does not support vision input.",
-                    "note": (
-                        "Visual inspection was SKIPPED and is NOT verified. Do NOT claim visual verification passed. "
-                        "Continue completing non-visual tasks and clearly mention this unverified visual check."
-                    ),
-                },
-                ensure_ascii=False,
-            )
-        force_recheck = bool(args.get("force_recheck", False))
-        model_id = str(self._get_model_name() or self.config.model_name or "")
-        if not force_recheck and self._lookup_visual_evidence is not None and encoded.get("sha256"):
-            prev_ev = self._lookup_visual_evidence(encoded["sha256"], question, model_id)
-            if prev_ev is not None:
-                self.events.emit(
-                    EventType.LOG,
-                    f"[VISION CACHE HIT] Reusing verified inspection for {source}:{rel_posix} "
-                    f"(sha256={encoded['sha256'][:12]}, same task & model).",
-                    level="info",
-                )
-                return json.dumps(
-                    {
-                        "status": "visual_evidence_reused",
-                        "verified": True,
-                        "source": source,
-                        "path": rel_posix,
-                        "sha256": encoded["sha256"],
-                        "previous_phase_id": prev_ev.get("phase_id"),
-                        "previous_summary": prev_ev.get("summary", ""),
-                        "note": (
-                            "This exact image (same SHA-256) was already visually inspected for the same task "
-                            "by this model. Reusing previous evidence to save context; pass force_recheck=true "
-                            "if you need a fresh visual pass."
-                        ),
-                    },
-                    ensure_ascii=False,
-                )
-
-        attachment = {
-            "source": source,
-            "path": rel_posix,
-            "question": question,
-            "sha256": encoded.get("sha256", ""),
-            "data_url": encoded["data_url"],
-            "mime_type": encoded["mime_type"],
-            "width": encoded["width"],
-            "height": encoded["height"],
-            "encoded_bytes": encoded["encoded_bytes"],
-            "resized": encoded["resized"],
-        }
-        self._pending_image_attachments.append(attachment)
-        if self._on_image_attached is not None:
-            try:
-                self._on_image_attached(attachment)
-            except Exception:
-                pass
-        dim_lbl = f"{encoded['width']}x{encoded['height']}" if encoded["width"] and encoded["height"] else "raw"
-        self.events.emit(
-            EventType.LOG,
-            f"[VISION] Attached {source}:{rel_posix} ({encoded['mime_type']}, {dim_lbl}, {encoded['encoded_bytes']:,} B)",
-            level="info",
-        )
-        return json.dumps(
-            {
-                "status": "image_attached",
-                "source": source,
-                "path": rel_posix,
-                "sha256": encoded.get("sha256", ""),
-                "mime_type": encoded["mime_type"],
-                "width": encoded["width"],
-                "height": encoded["height"],
-                "orig_width": encoded["orig_width"],
-                "orig_height": encoded["orig_height"],
-                "encoded_bytes": encoded["encoded_bytes"],
-                "resized": encoded["resized"],
-                "note": "Image attached in the immediate user message for direct visual inspection.",
-            },
-            ensure_ascii=False,
-        )
-    def _handle_read_skill(self, args: Dict[str, Any]) -> str:
-        target, rel_posix = self._resolve_skills_path(args["path"], allow_root=False)
-        if not target.is_file():
-            return json.dumps({"error": f"Skill file not found: {rel_posix}"})
-        raw_text = target.read_text(encoding="utf-8", errors="replace")
-        lines = raw_text.splitlines(keepends=True)
-        total_lines = len(lines)
-
-        start_line = args.get("start_line")
-        end_line = args.get("end_line")
-        if start_line is not None and end_line is not None and int(end_line) < int(start_line):
-            return json.dumps(
-                {"error": f"Invalid line range: end_line ({end_line}) must be >= start_line ({start_line})."},
-                ensure_ascii=False,
-            )
-        if total_lines == 0:
-            return ""
-        if start_line is not None or end_line is not None:
-            s_idx = max(1, int(start_line or 1)) - 1
-            if s_idx >= total_lines:
-                return f"[END OF FILE: requested start_line={s_idx + 1} exceeds total_lines={total_lines}]"
-            e_idx = int(end_line) if end_line is not None else total_lines
-            out = "".join(lines[s_idx:e_idx])
-        else:
-            out = raw_text
-
-        if len(out) > self.config.max_tool_output_chars:
-            out = (
-                out[: self.config.max_tool_output_chars]
-                + f"\n...[TRUNCATED AT {self.config.max_tool_output_chars} CHARS | total_lines={total_lines} "
-                f"— use read_skill('{rel_posix}', start_line=..., end_line=...) to read chunks]..."
-            )
-        return out
-
     def _handle_run_terminal(self, args: Dict[str, Any]) -> str:
         cmd_str = str(args.get("command", "")).strip()
         allowlist = list(self.config.allowed_commands) + list(self._get_active_verification_commands())
         pre_lock_snap = self._snapshot_locked_files()
+        active_mode = str(self._get_active_phase_mode() or "implement").strip().lower()
+        pre_ws_snap = snapshot_workspace_files(self.workspace_root) if active_mode in ("audit", "verify") else None
         if hasattr(self.verification_manager, "run_terminal_command"):
             res = self.verification_manager.run_terminal_command(
                 cmd_str,
@@ -751,8 +412,32 @@ class WorkspaceTools:
             )
         if lock_guard_report is not None:
             payload["locked_file_guard"] = lock_guard_report
+        if pre_ws_snap is not None:
+            post_ws_snap = snapshot_workspace_files(self.workspace_root)
+            diff = diff_workspace_snapshots(pre_ws_snap, post_ws_snap)
+            changed_all = diff["created"] + diff["modified"] + diff["deleted"]
+            unauthorized = [p for p in changed_all if not self._is_path_allowed_in_report_paths(p)]
+            if unauthorized:
+                violation = {
+                    "phase_mode": active_mode,
+                    "command": cmd_str,
+                    "unauthorized_files": unauthorized,
+                    "diff": diff,
+                }
+                payload["phase_mode_violation"] = violation
+                self.events.emit(
+                    EventType.LOG,
+                    f"[PHASE MODE VIOLATION] Terminal command modified unauthorized file(s) in {active_mode} mode: {unauthorized}",
+                    data=violation,
+                    level="error",
+                )
+                if self._on_audit_violation is not None:
+                    self._on_audit_violation(violation)
         return json.dumps(payload, indent=2, ensure_ascii=False)
 
+    # ------------------------------------------------------------------
+    # Main Tool Dispatcher
+    # ------------------------------------------------------------------
     def execute(self, name: str, args: Dict[str, Any]) -> str:
         if self.compaction_lock:
             payload = json.dumps(
@@ -778,91 +463,21 @@ class WorkspaceTools:
             if name == "search_text":
                 return self._handle_search_text(args)
             if name == "write_file":
-                pre_exists = False
-                rel_check = ""
-                try:
-                    t_pre, rel_check = self._resolve_workspace_path(args["path"], allow_root=False)
-                    pre_exists = t_pre.exists()
-                except Exception:
-                    pass
-                res = self._perform_safe_write(
-                    args["path"],
-                    args["content"],
-                    source="write_file",
-                    allow_shrink=bool(args.get("allow_shrink", False)),
-                )
-                if not pre_exists and rel_check and is_test_or_mock_path(rel_check):
-                    locked_tests = [
-                        d.get("path")
-                        for d in self.lock_manager.list_locks_dicts()
-                        if d.get("path") and is_test_or_mock_path(str(d.get("path")))
-                    ]
-                    if locked_tests and isinstance(res, dict):
-                        res["test_reuse_advisory"] = (
-                            f"New test/mock file '{rel_check}' created while {len(locked_tests)} locked test file(s) "
-                            f"already exist (e.g. {', '.join(str(x) for x in locked_tests[:4])}). "
-                            "Ensure this covers genuinely new behavior and does not duplicate existing suites."
-                        )
-                        self.events.emit(
-                            EventType.LOG,
-                            f"[TEST GUARD ADVISORY] {res['test_reuse_advisory']}",
-                            level="warning",
-                        )
-                return json.dumps(res, ensure_ascii=False)
+                return self._handle_write_file(args)
             if name == "patch_file":
                 return self._handle_patch_file(args)
+            if name == "multi_patch_file":
+                return self._handle_multi_patch_file(args)
+            if name == "append_file":
+                return self._handle_append_file(args)
             if name == "delete_file":
-                target, rel_posix = self._resolve_workspace_path(args["path"], allow_root=False)
-                if not target.exists():
-                    return json.dumps({"error": f"File not found: {rel_posix}"}, ensure_ascii=False)
-                if target.is_dir():
-                    return json.dumps({"error": f"Cannot delete directory via delete_file: {rel_posix}"}, ensure_ascii=False)
-                allowed, reason_msg = self.lock_manager.check_delete_permission(rel_posix)
-                if not allowed:
-                    raise PermissionError(reason_msg)
-                backup_name = self._backup_existing_file(target, rel_posix)
-                target.unlink()
-                return json.dumps(
-                    {
-                        "status": "deleted",
-                        "path": rel_posix,
-                        "backup": backup_name,
-                        "reason": str(args.get("reason", "")).strip()[:200],
-                        "worktree_fingerprint": self.verification_manager.compute_worktree_fingerprint(),
-                    },
-                    ensure_ascii=False,
-                )
+                return self._handle_delete_file(args)
             if name == "list_backups":
-                backups_dir = self.config.backups_dir
-                if not backups_dir.is_dir():
-                    return json.dumps({"backups": []}, ensure_ascii=False)
-                filter_suffix: Optional[str] = None
-                filter_path = str(args.get("path", "") or "").strip()
-                if filter_path:
-                    _, rel_filter = self._resolve_workspace_path(filter_path, allow_root=False)
-                    filter_suffix = "_" + rel_filter.replace("/", "__").replace("\\", "__")
-                items: List[Dict[str, Any]] = []
-                for p in sorted(backups_dir.iterdir(), key=lambda x: x.name, reverse=True):
-                    if not p.is_file() or (filter_suffix and not p.name.endswith(filter_suffix)):
-                        continue
-                    parts = p.name.split("_", 1)
-                    inferred = parts[1].replace("__", "/") if len(parts) == 2 else p.name
-                    items.append({"backup_name": p.name, "inferred_path": inferred, "size_bytes": p.stat().st_size})
-                    if len(items) >= 30:
-                        break
-                return json.dumps({"backups": items}, ensure_ascii=False)
+                return self._handle_list_backups(args)
             if name == "restore_backup":
                 return self._handle_restore_backup(args)
             if name == "list_skills":
-                target, rel_posix = self._resolve_skills_path(args.get("path", "."), allow_root=True)
-                if not target.is_dir():
-                    return json.dumps({"error": f"Skills directory not found: {rel_posix}"})
-                entries = [
-                    f"{p.name}/" if p.is_dir() else p.name
-                    for p in sorted(target.iterdir())
-                    if not p.name.startswith(".")
-                ]
-                return json.dumps({"skills_path": rel_posix, "entries": entries}, ensure_ascii=False)
+                return self._handle_list_skills(args)
             if name == "read_skill":
                 return self._handle_read_skill(args)
             if name == "inspect_image":

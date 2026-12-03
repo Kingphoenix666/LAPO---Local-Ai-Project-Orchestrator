@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="LAPO Banner">
+  <defs>
+    <linearGradient id="bannerBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b1120" />
+      <stop offset="55%" stop-color="#17203a" />
+      <stop offset="100%" stop-color="#1e1b4b" />
+    </linearGradient>
+    <linearGradient id="bannerAccent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="50%" stop-color="#6366f1" />
+      <stop offset="100%" stop-color="#10b981" />
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="320" rx="24" fill="url(#bannerBg)" />
+  <rect x="3" y="3" width="1194" height="314" rx="22" fill="none" stroke="url(#bannerAccent)" stroke-width="3" opacity="0.65" />
+
+  
+  <g transform="translate(86, 56) scale(0.82)">
+    <circle cx="128" cy="128" r="88" fill="none" stroke="#38bdf8" stroke-width="7" stroke-linecap="round" stroke-dasharray="155 400" transform="rotate(-110 128 128)" />
+    <circle cx="128" cy="128" r="88" fill="none" stroke="#6366f1" stroke-width="7" stroke-linecap="round" stroke-dasharray="155 400" transform="rotate(10 128 128)" />
+    <circle cx="128" cy="128" r="88" fill="none" stroke="#10b981" stroke-width="7" stroke-linecap="round" stroke-dasharray="155 400" transform="rotate(130 128 128)" />
+    <polygon points="128,70 178,99 178,157 128,186 78,157 78,99" fill="#0b1120" stroke="url(#bannerAccent)" stroke-width="5" stroke-linejoin="round" />
+    <path d="M102 112 L122 128 L102 144" fill="none" stroke="#38bdf8" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" />
+    <line x1="130" y1="144" x2="156" y2="144" stroke="#10b981" stroke-width="9" stroke-linecap="round" />
+  </g>
+
+  
+  <text x="340" y="138" fill="#f8fafc" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="72" font-weight="800" letter-spacing="4">LAPO</text>
+  <rect x="570" y="92" width="116" height="40" rx="20" fill="#1e293b" stroke="#6366f1" stroke-width="2" />
+  <text x="628" y="119" text-anchor="middle" fill="#a5b4fc" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="20" font-weight="700">v1.4.0</text>
+
+  <text x="342" y="188" fill="#cbd5e1" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="26" font-weight="500">
+    Local AI Project Orchestrator
+  </text>
+  <text x="342" y="232" fill="#94a3b8" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="19">
+    Multi-Phase Autonomy · KV-Cache Compaction · File Locks · Verification Gates
+  </text>
+</svg>

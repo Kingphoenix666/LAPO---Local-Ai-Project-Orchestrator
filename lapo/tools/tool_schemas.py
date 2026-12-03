@@ -20,7 +20,16 @@ IGNORED_DIR_NAMES = {
     "dist",
     "build",
 }
-MUTATING_TOOLS = {"write_file", "patch_file", "delete_file", "restore_backup", "run_checks", "run_terminal"}
+MUTATING_TOOLS = {
+    "write_file",
+    "patch_file",
+    "multi_patch_file",
+    "append_file",
+    "delete_file",
+    "restore_backup",
+    "run_checks",
+    "run_terminal",
+}
 
 PLACEHOLDER_MAX_CHARS = 100
 PLACEHOLDER_MARKERS = ("export {};", "TODO", "Pending phase implementation", "pass")
@@ -38,6 +47,8 @@ COMPACTION_STUB_RECEIPT_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 TERMINAL_LOG_NAME_RE = re.compile(r"^terminal_[A-Za-z0-9_.-]+\.log$")
+LINE_NUMBER_PREFIX_RE = re.compile(r"^\s*\d+\s*\|\s*")
+MULTI_PATCH_MAX_ITEMS = 50
 
 
 TOOLS_SCHEMA: List[Dict[str, Any]] = [
@@ -57,7 +68,11 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "read_file",
-            "description": "Read a workspace file (optionally bounded by 1-based start_line and end_line).",
+            "description": (
+                "Read a workspace file with 1-based real line-number prefixes (`124 | code`) for accurate "
+                "referencing (optionally bounded by start_line and end_line). The line-number prefix is "
+                "display-only and NOT part of the file content — omit it in patch target_snippet."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -90,11 +105,11 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
         "function": {
             "name": "write_file",
             "description": (
-                "Create a new file (or overwrite an unlocked file after reading it). "
-                "For large multi-line files (>80 lines), you may instead emit "
-                '<file path="relative/path.ext">...full code...</file> directly in your assistant response '
-                "to avoid JSON escaping truncation. Overwriting an existing file (>=4KB) with >45% smaller content "
-                "is blocked by Shrink Guard unless allow_shrink=true is explicitly set."
+                "Create a new file or intentionally overwrite an unlocked file. "
+                "For existing large files (>=15KB or >=300 lines), prefer patch_file, multi_patch_file, or "
+                "append_file; full rewrites of existing large files are blocked by Large-File Rewrite Guard "
+                "unless allow_full_rewrite=true is explicitly passed with a brief rewrite_reason. "
+                "Shrink Guard also blocks >45% size drops on existing files (>=4KB) unless allow_shrink=true."
             ),
             "parameters": {
                 "type": "object",
@@ -105,6 +120,14 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
                         "type": "boolean",
                         "description": "Set true only when intentionally shrinking an existing file (>=4KB) by >45%.",
                     },
+                    "allow_full_rewrite": {
+                        "type": "boolean",
+                        "description": "Set true only when an existing large file genuinely requires a full rewrite.",
+                    },
+                    "rewrite_reason": {
+                        "type": "string",
+                        "description": "Brief reason when allow_full_rewrite=true is used.",
+                    },
                 },
                 "required": ["path", "content"],
             },
@@ -114,7 +137,10 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "patch_file",
-            "description": "Apply a targeted snippet replacement inside an existing unlocked file.",
+            "description": (
+                "Apply a single targeted snippet replacement inside an existing unlocked file. "
+                "Use real file text in target_snippet (do NOT include read_file line-number prefixes)."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -123,6 +149,62 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
                     "replacement_snippet": {"type": "string"},
                 },
                 "required": ["path", "target_snippet", "replacement_snippet"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "multi_patch_file",
+            "description": (
+                "Atomically apply multiple targeted, non-overlapping snippet replacements to a single "
+                "existing unlocked file in one call. All targets are validated against the original file "
+                "(each must match exactly once) before any write occurs. Omit read_file line-number prefixes."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "expected_sha256": {
+                        "type": "string",
+                        "description": "Optional SHA-256 hex digest of the expected current file content.",
+                    },
+                    "patches": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "target_snippet": {"type": "string"},
+                                "replacement_snippet": {"type": "string"},
+                            },
+                            "required": ["target_snippet", "replacement_snippet"],
+                        },
+                    },
+                },
+                "required": ["path", "patches"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "append_file",
+            "description": (
+                "Safely append text to the end of an unlocked workspace file (creating it if it does not "
+                "exist). Ideal for incremental reports, logs, and Markdown sections without full rewrites."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "content": {"type": "string"},
+                    "ensure_newline": {
+                        "type": "boolean",
+                        "description": "Insert a separating newline if existing file does not end with one (default true).",
+                    },
+                },
+                "required": ["path", "content"],
             },
         },
     },

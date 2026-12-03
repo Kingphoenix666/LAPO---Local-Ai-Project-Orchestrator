@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from lapo.config import RuntimeConfig
 from lapo.models import (
+    SUPPORTED_PHASE_MODES,
     PhaseDefinition,
     PhasePlan,
     PhaseStatus,
@@ -18,15 +19,21 @@ from lapo.models import (
 
 
 def compute_plan_id(phases: List[PhaseDefinition]) -> str:
-    canonical = [
-        {
+    canonical = []
+    for p in phases:
+        entry: Dict[str, Any] = {
             "id": p.id,
             "name": p.name,
             "prompt": p.prompt,
             "verification_commands": list(p.verification_commands),
         }
-        for p in phases
-    ]
+        mode = str(getattr(p, "phase_mode", "implement") or "implement").strip().lower()
+        rpaths = list(getattr(p, "report_paths", []) or [])
+        if mode != "implement":
+            entry["phase_mode"] = mode
+        if rpaths:
+            entry["report_paths"] = rpaths
+        canonical.append(entry)
     raw = json.dumps(canonical, sort_keys=True, ensure_ascii=False).encode("utf-8")
     return f"sha256:{sha256_bytes(raw)[:24]}"
 
@@ -52,12 +59,19 @@ class PhaseManager:
             if not prompt:
                 raise ValueError(f"Phase {idx} ('{name}') has an empty prompt.")
             cmds = [str(c).strip() for c in item.get("verification_commands", []) if str(c).strip()]
+            mode = str(item.get("phase_mode") or "implement").strip().lower()
+            if mode not in SUPPORTED_PHASE_MODES:
+                raise ValueError(f"Phase {idx} has invalid phase_mode '{mode}'. Must be one of {SUPPORTED_PHASE_MODES}.")
+            raw_rpaths = item.get("report_paths") or []
+            rpaths = [str(rp).strip().replace("\\", "/").lstrip("./") for rp in raw_rpaths if str(rp).strip()]
             phases.append(
                 PhaseDefinition(
                     id=idx,
                     name=name,
                     prompt=prompt,
                     verification_commands=cmds,
+                    phase_mode=mode,
+                    report_paths=rpaths,
                     status=PhaseStatus.ACTIVE.value if idx == 1 else PhaseStatus.PENDING.value,
                 )
             )
@@ -187,7 +201,7 @@ class PhaseManager:
                 "<tool_call>\n"
                 '{"name": "tool_name", "arguments": {"arg": "value"}}\n'
                 "</tool_call>\n"
-                "Available tools: list_dir, read_file, search_text, write_file, patch_file, delete_file, "
+                "Available tools: list_dir, read_file, search_text, write_file, patch_file, multi_patch_file, append_file, delete_file, "
                 "list_backups, restore_backup, list_skills, read_skill, lock_file, run_checks, run_terminal, complete_phase.\n"
             )
 
@@ -229,18 +243,19 @@ class PhaseManager:
             "placeholder text in subsequent tool calls).\n"
             "- Use `delete_file` to remove any temporary scratch files you created (unlocked files only) "
             "before calling `complete_phase`.\n\n"
-            "### DUAL FILE-WRITING PROTOCOL (ANTI-TRUNCATION)\n"
-            "- For small edits or targeted changes, use `write_file` or `patch_file`.\n"
-            "- For medium/large files (>80 lines), you are STRONGLY encouraged to output files directly "
-            "in your assistant response using unescaped inline blocks so JSON escaping never truncates:\n"
+            "### FILE-WRITING & TARGETED EDITING PROTOCOL\n"
+            "- `read_file` returns 1-based line numbers (`124 | code`) for accurate referencing. Those prefixes "
+            "are display-only — omit them from `target_snippet` in `patch_file` / `multi_patch_file`.\n"
+            "- For existing files, prefer `patch_file` (single edit), `multi_patch_file` (multiple atomic edits "
+            "in one call), or `append_file` (adding sections/reports to the end) instead of rewriting the whole file.\n"
+            "- For NEW medium/large files (>80 lines), you may output unescaped inline blocks directly:\n"
             '<file path="relative/path/to/file.ext">\n'
             "// complete file contents\n"
             "</file>\n"
-            "The Orchestrator extracts every `<file path=\"...\">...</file>` block, enforces all lock/path "
-            "security rules, writes it atomically to disk, and reports back immediately.\n"
-            "- Shrink Guard blocks accidental >45% size drops when overwriting existing files (>=4KB) unless "
-            "`allow_shrink=true` is explicitly set. If a file is accidentally truncated or regresses, use "
-            "`list_backups` and `restore_backup` to revert safely.\n\n"
+            "- Large-File Rewrite Guard blocks full rewrites of existing large files (>=15KB or >=300 lines) "
+            "via both `write_file` and `<file>` unless `allow_full_rewrite=true` is explicitly set with a "
+            "brief `rewrite_reason`. Shrink Guard also blocks >45% size drops on existing files (>=4KB) unless "
+            "`allow_shrink=true` is set. Use `list_backups` and `restore_backup` to revert safely.\n\n"
             f"### SKILLS ACCESS\n{skills_note}\n"
             f"{text_tool_clause}"
         )
@@ -296,7 +311,8 @@ class PhaseManager:
         sections: List[str] = [
             "========================================================================",
             f"AUTHORITATIVE PHASE HANDOFF — ACTIVE PHASE {active.id}/{len(self.plan.phases)}: {active.name}",
-            f"Plan ID: {self.plan.plan_id}",
+            f"Plan ID: {self.plan.plan_id} | Phase Mode: {active.phase_mode.upper()}"
+            + (f" | Writable Report Paths: {active.report_paths}" if active.report_paths else ""),
             "========================================================================",
             "",
             "### ACTIVE PHASE INSTRUCTIONS (YOUR ONLY IMPLEMENTATION TARGET)",

@@ -20,6 +20,24 @@ def execute_phase_completion_gate(orch: Any, args: Dict[str, Any]) -> Dict[str, 
     raw_deps = args.get("file_dependencies") or {}
     resolved_ids = [str(rid).strip() for rid in (args.get("resolved_request_ids") or []) if str(rid).strip()]
 
+    # 0. Block closure if an audit/verify phase had unauthorized terminal workspace mutations
+    violations = list(getattr(orch, "_audit_violations", []) or [])
+    if violations:
+        orch.events.emit(
+            EventType.LOG,
+            f"[GATE REJECTED Phase {active.id}] Unauthorized workspace mutation(s) detected in {active.phase_mode} mode.",
+            level="error",
+        )
+        return {
+            "accepted": False,
+            "reason": "AUDIT_MODE_VIOLATION",
+            "message": (
+                f"Phase cannot close because {len(violations)} unauthorized workspace mutation(s) occurred "
+                f"via terminal in phase_mode='{active.phase_mode}'. Revert unauthorized changes or review before closing."
+            ),
+            "violations": violations,
+        }
+
     # 1. Check live user requests targeting this phase BEFORE allowing closure
     accepted_ids, remaining_reqs = orch.live_request_manager.acknowledge_requests(active.id, resolved_ids)
     if remaining_reqs:
