@@ -1,4 +1,4 @@
-<img src="assets/lapo-logo.svg" alt="LAPO Logo" width="88" align="left" />
+<img src="assets/lapo-logo.svg" alt="LAPO Logo" width="88" align="left"/>
 # Local AI Project Orchestrator (LAPO)
 
 
@@ -14,7 +14,8 @@
 
 
 
-<img width="2560" height="1392" alt="LAPO_V1 3 1" src="https://github.com/user-attachments/assets/ac4e4d44-8011-454a-9ee8-ed5dd2ddd0bd" />
+<img width="2560" height="1392" alt="LAPO_V1 4 0" src="https://github.com/user-attachments/assets/f34d89e6-d689-432c-9f60-e29db8034a04" />
+
 
 ---
 
