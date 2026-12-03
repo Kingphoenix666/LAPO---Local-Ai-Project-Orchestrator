@@ -2,8 +2,9 @@
 
 
 
-
 # Local AI Project Orchestrator (LAPO)
+
+
 **Turn local LLMs (Strata, llama.cpp, LM Studio, vLLM) into reliable, unattended, multi-phase engineering agents.**
 
 [![Version](https://img.shields.io/badge/Version-1.4.0-2f81f7?style=flat-square)](CHANGELOG.md)
