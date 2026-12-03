@@ -1,4 +1,4 @@
-<img src="assets/lapo-logo.svg" alt="LAPO Logo" width="88" align="center" />
+<img src="assets/lapo-logo.svg" alt="LAPO Logo" width="88" align="left" />
 
 
 
