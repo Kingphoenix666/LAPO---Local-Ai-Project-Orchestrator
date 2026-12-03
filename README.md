@@ -1,8 +1,4 @@
-<img src="assets/lapo-logo.svg" alt="LAPO Logo" width="88" align="left" />
-
-
-
-# Local AI Project Orchestrator (LAPO)
+<img src="assets/lapo-logo.svg" alt="LAPO Logo" width="88" align="left" /> # Local AI Project Orchestrator (LAPO)
 
 
 **Turn local LLMs (Strata, llama.cpp, LM Studio, vLLM) into reliable, unattended, multi-phase engineering agents.**
