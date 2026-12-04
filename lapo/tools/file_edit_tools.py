@@ -460,9 +460,11 @@ class FileEditTools:
         path_arg, path_err = _validate_required_str_param(args, "path")
         if path_err is not None:
             return path_err
+        addition, content_err = _validate_required_str_param(args, "content", allow_empty=True)
+        if content_err is not None:
+            return content_err
         target, rel_posix = h._resolve_workspace_path(path_arg)
         h._enforce_phase_mode_write_policy(rel_posix, "append_file")
-        addition = str(args.get("content", ""))
         ensure_newline = bool(args.get("ensure_newline", True))
         h._validate_content_safety(addition)
         is_existing = target.is_file()

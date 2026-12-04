@@ -2,6 +2,21 @@
 All notable changes to **LAPO (Local AI Project Orchestrator)** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ---
+## [1.4.3] - 2026-12-04
+
+### Added
+- **Desktop GUI & Live Hot-Reload for `write_compaction_min_chars`:** Wired `write_compaction_min_chars` end-to-end across `default_project_settings_state`, `apply_config_dict_to_state`, `build_runtime_config`, `SettingsDialog` (`Write Compact Min` input + reset + validation), and `ProjectOrchestrator.apply_live_settings`.
+- **GitHub Actions CI (`.github/workflows/ci.yml`):** Automated `pytest -q` across Python 3.10–3.12 on Ubuntu (`xvfb-run`) and Windows, plus an isolated wheel build & install smoke-test job.
+- **Regression Tests (`tests/test_v143_improvements.py`):** Added coverage for exact `4000` vs `4001` compaction boundary, `append_file` `content` parameter validation, GUI config helper preservation, `SettingsDialog` roundtrip, and `apply_live_settings` hot-reload (`157 passed`).
+
+### Fixed
+- **Strict `content` Validation in `append_file` (`lapo/tools/file_edit_tools.py`):** Replaced raw `str(args.get('content', ''))` coercion with `_validate_required_str_param(args, 'content', allow_empty=True)` so missing, `null`, or non-string `content` values return structured JSON errors instead of appending `'None'`.
+
+### Changed
+- **Version & Documentation Sync:** Bumped package metadata, SVG banner, and bilingual READMEs to `1.4.3`.
+
+---
+
 ## [1.4.2] - 2026-12-04
 ### Added
 - **Configurable Write Compaction Threshold (`write_compaction_min_chars`, default `4000`):** Added an independent `RuntimeConfig` setting passed to `sanitize_assistant_message_with_metrics` so small written files stay intact in assistant history (avoiding redundant follow-up `read_file` calls) without modifying global context compaction (`compaction_threshold_pct`).
@@ -103,6 +118,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Desktop GUI (Tkinter) + CLI interface supporting local OpenAI-compatible LLM endpoints.
   - MIT License and bilingual English/Persian documentation.
 ---
+[1.4.3]: https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/compare/v1.4.2...v1.4.3
 [1.4.2]: https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/compare/v1.3.2...v1.4.0

@@ -280,6 +280,7 @@ class ProjectOrchestrator:
             "auto_unload_on_finish",
             "strip_history_reasoning",
             "compact_history_file_writes",
+            "write_compaction_min_chars",
             "inject_ast_map_on_compaction",
             "strata_telemetry_enabled",
             "unattended_auto_verify",

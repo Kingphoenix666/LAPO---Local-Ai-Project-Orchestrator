@@ -4,7 +4,7 @@
 
 <p align="center"><strong>Long-horizon, phase-gated autonomous coding orchestrator for local OpenAI-compatible LLMs</strong></p>
 
-<p align="center"><a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.2"><img src="https://img.shields.io/badge/Release-v1.4.2-2563EB?style=flat-square" alt="Release" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-152%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-0F766E?style=flat-square" alt="Interface" /></a></p>
+<p align="center"><a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.3"><img src="https://img.shields.io/badge/Release-v1.4.3-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-157%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-0F766E?style=flat-square" alt="Interface" /></a></p>
 
 <p align="center"><strong>English</strong> &nbsp;|&nbsp; <a href="README.fa.md"><strong>فارسی (Persian)</strong></a> &nbsp;|&nbsp; <a href="CHANGELOG.md"><strong>Changelog</strong></a></p>
 
@@ -32,12 +32,12 @@ Instead of letting a local model overwrite large files, drift out of context, or
 
 ---
 
-## What's New in v1.4.2
+## What's New in v1.4.3
 
-- **Configurable Write Compaction Threshold (`write_compaction_min_chars`, default `4000`):** Keeps small written files intact in assistant history to avoid redundant follow-up `read_file` calls, without changing global context compaction (`compaction_threshold_pct`).
-- **Structured Parameter Validation:** Replaces raw Python `KeyError` outputs with consistent structured JSON errors (`missing_required_parameter`, `invalid_parameter_type`, `invalid_parameter_value`) across file and skill tools.
-- **Uniform `list_skills` / `read_skill` Paths:** Always emits `read_skill`-ready `read_paths` (including at the skills root), resolves `skills_root` reliably for unique bare-filename lookups, lists `candidates` on collisions, and blocks path traversal.
-- **Includes v1.4.1 Hardening:** Accurate `WRITE STATUS: PENDING` / `SUCCESS` compaction receipts, post-green worktree fingerprint checks, probe hash tracking, and UI `report_paths` persistence.
+- **Full Desktop GUI & Hot-Reload Wiring for `write_compaction_min_chars`:** Added `Write Compact Min` to `SettingsDialog`, preserved custom values through `window_config_helpers.py` (`load` / `build` / `export`), and enabled mid-run hot-reload in `apply_live_settings`.
+- **Strict `append_file` Content Validation:** Validates `content` via `_validate_required_str_param(..., allow_empty=True)` so missing, `null`, or non-string payloads return structured JSON errors instead of appending `'None'`.
+- **GitHub Actions CI & Boundary Tests:** Added `.github/workflows/ci.yml` (Python 3.10–3.12 on Ubuntu & Windows + isolated wheel install smoke test) and `tests/test_v143_improvements.py` covering exact `4000` vs `4001` write compaction boundaries (`157 passed`).
+- **Includes v1.4.2 & v1.4.1 Hardening:** Configurable write compaction threshold, uniform `list_skills`/`read_skill` `read_paths`, structured parameter validation, accurate `WRITE STATUS: PENDING` / `SUCCESS` receipts, and post-green worktree fingerprint checks.
 
 ---
 
@@ -51,7 +51,7 @@ cd LAPO---Local-Ai-Project-Orchestrator
 pip install -e .
 ```
 
-Or install a prebuilt `.whl` directly from [GitHub Releases](https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.2).
+Or install a prebuilt `.whl` directly from [GitHub Releases](https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.3).
 
 ### 2. Launch LAPO
 
@@ -73,7 +73,7 @@ pytest -q
 | :--- | :--- | :--- |
 | `context_setting` | `"auto"` | Auto-detected engine context ceiling or explicit token budget (`64K`, `256K`, `512K`). |
 | `compaction_threshold_pct` | `0.75` | Triggers full conversation compaction when active context reaches 75% of ceiling. |
-| `write_compaction_min_chars` | `4000` | Minimum written file length before compacting `write_file` / `<file>` payloads in history. |
+| `write_compaction_min_chars` | `4000` | Minimum written file length before compacting `write_file` / `<file>` payloads in history (configurable in GUI & CLI, hot-reloadable). |
 | `large_file_rewrite_min_bytes` / `min_lines` | `15360` / `300` | Threshold above which full `write_file` rewrites are guarded in favor of `multi_patch_file`. |
 | `max_same_file_edits` / `max_read_probe_streak` | `4` / `6` | Anti-thrashing and read/probe stall guard thresholds. |
 | `terminal.profile` | `"restricted"` | Execution policy: `restricted`, `approved_full_access`, or `trusted_full_access`. |

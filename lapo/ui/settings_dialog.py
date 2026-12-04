@@ -90,6 +90,7 @@ class SettingsDialog(tk.Toplevel):
         self.var_max_compaction_chars = tk.StringVar(value=str(state.get("max_compaction_summary_chars", 4000)))
         self.var_strip_reasoning = tk.BooleanVar(value=bool(state.get("strip_history_reasoning", True)))
         self.var_compact_writes = tk.BooleanVar(value=bool(state.get("compact_history_file_writes", True)))
+        self.var_write_compaction_chars = tk.StringVar(value=str(state.get("write_compaction_min_chars", 4000)))
         self.var_inject_ast_map = tk.BooleanVar(value=bool(state.get("inject_ast_map_on_compaction", True)))
         self.var_strata_telemetry = tk.BooleanVar(value=bool(state.get("strata_telemetry_enabled", True)))
         self.var_unattended_auto_verify = tk.BooleanVar(value=bool(state.get("unattended_auto_verify", True)))
@@ -253,7 +254,9 @@ class SettingsDialog(tk.Toplevel):
         ttk.Label(h1, text="Max Chars:").pack(side="left")
         ttk.Entry(h1, textvariable=self.var_watchdog_chars, width=8).pack(side="left", padx=(4, 14))
         ttk.Label(h1, text="Compaction Summary Cap:").pack(side="left")
-        ttk.Entry(h1, textvariable=self.var_max_compaction_chars, width=7).pack(side="left", padx=(4, 0))
+        ttk.Entry(h1, textvariable=self.var_max_compaction_chars, width=7).pack(side="left", padx=(4, 14))
+        ttk.Label(h1, text="Write Compact Min:").pack(side="left")
+        ttk.Entry(h1, textvariable=self.var_write_compaction_chars, width=7).pack(side="left", padx=(4, 0))
         h2 = ttk.Frame(f_hyg, style="Panel.TFrame")
         h2.pack(fill="x", pady=(0, 6))
         ttk.Checkbutton(h2, text="Auto-Verify (Unattended)", variable=self.var_unattended_auto_verify).pack(side="left", padx=(0, 16))
@@ -637,6 +640,7 @@ class SettingsDialog(tk.Toplevel):
             self.var_max_compaction_chars.set("4000")
             self.var_strip_reasoning.set(True)
             self.var_compact_writes.set(True)
+            self.var_write_compaction_chars.set("4000")
             self.var_inject_ast_map.set(True)
             self.var_strata_telemetry.set(True)
             self.var_unattended_auto_verify.set(True)
@@ -725,6 +729,7 @@ class SettingsDialog(tk.Toplevel):
             max_compaction_summary_chars=int(self.var_max_compaction_chars.get().strip() or "4000"),
             strip_history_reasoning=bool(self.var_strip_reasoning.get()),
             compact_history_file_writes=bool(self.var_compact_writes.get()),
+            write_compaction_min_chars=int(self.var_write_compaction_chars.get().strip() or "4000"),
             inject_ast_map_on_compaction=bool(self.var_inject_ast_map.get()),
             strata_telemetry_enabled=bool(self.var_strata_telemetry.get()),
             unattended_auto_verify=bool(self.var_unattended_auto_verify.get()),
@@ -755,6 +760,7 @@ class SettingsDialog(tk.Toplevel):
             "max_compaction_summary_chars": validated.max_compaction_summary_chars,
             "strip_history_reasoning": validated.strip_history_reasoning,
             "compact_history_file_writes": validated.compact_history_file_writes,
+            "write_compaction_min_chars": validated.write_compaction_min_chars,
             "inject_ast_map_on_compaction": validated.inject_ast_map_on_compaction,
             "strata_telemetry_enabled": validated.strata_telemetry_enabled,
             "unattended_auto_verify": validated.unattended_auto_verify,

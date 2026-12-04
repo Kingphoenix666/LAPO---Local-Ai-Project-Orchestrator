@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, windows-latest ]
+        python-version: [ "3.10", "3.11", "3.12" ]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e . pytest
+      - name: Run pytest (Linux with xvfb)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a pytest -q
+      - name: Run pytest (Windows)
+        if: runner.os == 'Windows'
+        run: pytest -q
+
+  package-smoke:
+    runs-on: windows-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Build wheel and sdist
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build
+      - name: Install wheel in isolated venv and verify entry point
+        shell: pwsh
+        run: |
+          python -m venv _ci_venv
+          .\_ci_venv\Scripts\python.exe -m pip install --upgrade pip
+          $whl = (Get-ChildItem dist\*.whl | Select-Object -First 1).FullName
+          .\_ci_venv\Scripts\python.exe -m pip install $whl
+          .\_ci_venv\Scripts\python.exe -c "import pathlib, shutil, sys, lapo, lapo_app; scripts_dir = str(pathlib.Path(sys.executable).parent); exe = shutil.which('lapo', path=scripts_dir); assert lapo.__version__ == '1.4.3', lapo.__version__; assert exe, f'lapo CLI not found in {scripts_dir}'; print('SMOKE_OK', lapo.__version__, exe)"
