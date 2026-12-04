@@ -1,12 +1,19 @@
-<div align="center">
-# LAPO — Local AI Project Orchestrator
-**Long-horizon, phase-gated autonomous coding orchestrator for local OpenAI-compatible LLMs**
-[![Version](https://img.shields.io/badge/Release-v1.4.2-2563EB?style=flat-square)]([https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator](https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator)/releases/tag/v1.4.2)
-[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/Tests-152%20passed-16A34A?style=flat-square)](tests/)
-[![Interface](https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-0F766E?style=flat-square)](#quick-start)
-**English** | **[فارسی (Persian)](README.fa.md)** | **[Changelog](CHANGELOG.md)**
-</div>
+<p align="center">
+  <img src="assets/lapo-banner.svg" alt="LAPO Banner" width="760" />
+</p>
+<h1 align="center">LAPO — Local AI Project Orchestrator</h1>
+<p align="center">
+  <strong>Long-horizon, phase-gated autonomous coding orchestrator for local OpenAI-compatible LLMs</strong>
+</p>
+<p align="center">
+  <a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.2"><img src="https://img.shields.io/badge/Release-v1.4.2-2563EB?style=flat-square" alt="Release" /></a>
+  <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a>
+  <a href="tests/"><img src="https://img.shields.io/badge/Tests-152%20passed-16A34A?style=flat-square" alt="Tests" /></a>
+  <a href="#quick-start"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-0F766E?style=flat-square" alt="Interface" /></a>
+</p>
+<p align="center">
+  <strong>English</strong> &nbsp;|&nbsp; <a href="README.fa.md"><strong>فارسی (Persian)</strong></a> &nbsp;|&nbsp; <a href="CHANGELOG.md"><strong>Changelog</strong></a>
+</p>
 ---
 ## Overview
 **LAPO** turns local OpenAI-compatible inference servers (such as **Strata Engine**, **llama.cpp**, **Ollama**, and **LM Studio**) into dependable, multi-phase engineering agents capable of unattended multi-hour sessions on real codebases.
@@ -15,7 +22,7 @@ Instead of letting a local model overwrite large files, drift out of context, or
 ## Core Capabilities
 | Area | What LAPO Provides |
 | :--- | :--- |
-| **Phased Execution & Gates** | Executes structured multi-phase plans (`phase_execution_plan.json`), verifies each phase via `run_checks` (e.g. `tsc`, `eslint`, `pytest`), and locks completed files atomically (`locks.json`) upon `complete_phase`. |
+| **Phased Execution & Gates** | Executes structured multi-phase plans (`phase_execution_plan.json`), verifies each phase via `run_checks` (`tsc`, `eslint`, `pytest`), and locks completed files atomically (`locks.json`) upon `complete_phase`. |
 | **Large-File Safe Editing** | Supports `patch_file`, `multi_patch_file` (atomic multi-hunk edits on 50–100 KB+ files), and `append_file`, backed by a **Large-File Rewrite Guard**, **Shrink Guard**, and per-file backups in `.orchestrator/backups/`. |
 | **Context Hygiene & Guards** | Strips reasoning traces from past history, compacts large file writes into explicit status receipts (`WRITE STATUS: PENDING` / `SUCCESS`) with symbol summaries, and runs **Thought Watchdog**, **Anti-Thrashing**, and **Read/Probe Stall** guards. |
 | **Read-Only Skills System** | Provides `list_skills` and `read_skill` with chunked line reading, uniform `read_paths`, safe unique-filename fallback, ambiguity `candidates`, and strict path-traversal blocking. |
@@ -32,11 +39,11 @@ Instead of letting a local model overwrite large files, drift out of context, or
 ## Quick Start
 ### 1. Install from Source
 ```bash
-git clone [https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator](https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator).git
+git clone https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator.git
 cd LAPO---Local-Ai-Project-Orchestrator
 pip install -e .
 ```
-Or install a prebuilt `.whl` directly from [GitHub Releases]([https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator](https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator)/releases/tag/v1.4.2).
+Or install a prebuilt `.whl` directly from [GitHub Releases](https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.2).
 ### 2. Launch LAPO
 ```bash
 lapo   # -> lapo_app:main
@@ -50,7 +57,7 @@ pytest -q
 Both the Desktop GUI and CLI share a single validated configuration model (`lapo/config.py`) persisted per workspace in `.orchestrator/project_settings.json` (secrets/API keys are never saved to disk):
 | Setting | Default | Purpose |
 | :--- | :--- | :--- |
-| `context_setting` | `"auto"` | Auto-detected engine context ceiling or explicit token budget (e.g. `64K`, `256K`, `512K`). |
+| `context_setting` | `"auto"` | Auto-detected engine context ceiling or explicit token budget (`64K`, `256K`, `512K`). |
 | `compaction_threshold_pct` | `0.75` | Triggers full conversation compaction when active context reaches 75% of ceiling. |
 | `write_compaction_min_chars` | `4000` | Minimum written file length before compacting `write_file` / `<file>` payloads in history. |
 | `large_file_rewrite_min_bytes` / `min_lines` | `15360` / `300` | Threshold above which full `write_file` rewrites are guarded in favor of `multi_patch_file`. |
@@ -61,7 +68,6 @@ Both the Desktop GUI and CLI share a single validated configuration model (`lapo
 | `primary_proxy` / `fallback_proxy` | `None` | Automatic TCP-probed proxy failover for subprocesses while bypassing loopback/private LAN API hosts. |
 ---
 ## Workspace State Layout
-LAPO keeps all orchestration metadata isolated inside `.orchestrator/` in your target workspace:
 ```text
 <workspace>/
 └── .orchestrator/
@@ -77,8 +83,4 @@ LAPO keeps all orchestration metadata isolated inside `.orchestrator/` in your t
 ```
 ---
 ## Compatibility
-Works with any **OpenAI-compatible `/v1/chat/completions` endpoint**, including:
-- **Strata Engine** (with native telemetry & HotRod profile presets)
-- **llama.cpp server**
-- **Ollama**
-- **LM Studio**
+Works with any **OpenAI-compatible `/v1/chat/completions` endpoint**, including **Strata Engine**, **llama.cpp server**, **Ollama**, and **LM Studio**.

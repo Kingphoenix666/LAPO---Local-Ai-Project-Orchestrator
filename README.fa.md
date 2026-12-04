@@ -1,16 +1,23 @@
-<div align="center">
-# LAPO — ارکستراتور محلی پروژه با هوش مصنوعی
-**ارکستراتور خودکار و فازبندی‌شده برای اجرای پروژه‌های واقعی روی مدل‌های محلی سازگار با OpenAI API**
-[![Version](https://img.shields.io/badge/Release-v1.4.2-2563EB?style=flat-square)]([https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator](https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator)/releases/tag/v1.4.2)
-[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/Tests-152%20passed-16A34A?style=flat-square)](tests/)
-[![Interface](https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-0F766E?style=flat-square)](#شروع-سریع)
-**[English](README.md)** | **فارسی** | **[تاریخچه تغییرات (Changelog)](CHANGELOG.md)**
-</div>
+<p align="center">
+  <img src="assets/lapo-banner.svg" alt="LAPO Banner" width="760" />
+</p>
+<h1 align="center">LAPO — ارکستراتور محلی پروژه با هوش مصنوعی</h1>
+<p align="center">
+  <strong>ارکستراتور خودکار و فازبندی‌شده برای اجرای پروژه‌های واقعی روی مدل‌های محلی سازگار با OpenAI API</strong>
+</p>
+<p align="center">
+  <a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.2"><img src="https://img.shields.io/badge/Release-v1.4.2-2563EB?style=flat-square" alt="Release" /></a>
+  <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a>
+  <a href="tests/"><img src="https://img.shields.io/badge/Tests-152%20passed-16A34A?style=flat-square" alt="Tests" /></a>
+  <a href="#شروع-سریع"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-0F766E?style=flat-square" alt="Interface" /></a>
+</p>
+<p align="center">
+  <a href="README.md"><strong>English</strong></a> &nbsp;|&nbsp; <strong>فارسی</strong> &nbsp;|&nbsp; <a href="CHANGELOG.md"><strong>تاریخچه تغییرات (Changelog)</strong></a>
+</p>
 ---
 <div dir="rtl">
 ## معرفی
-**LAPO (Local AI Project Orchestrator)** سرورهای استنتاج محلی سازگار با OpenAI API (مانند **Strata Engine**، **llama.cpp**، **Ollama** و **LM Studio**) را به یک عامل مهندسی نرم‌افزار پایدار و قابل‌اعتماد تبدیل می‌کند که می‌تواند جلسات چندساعته و چندفازی را روی کدبیس‌های واقعی و بدون نیاز به نظارت مداوم اجرا کند.
+**LAPO (Local AI Project Orchestrator)** سرورهای استنتاج محلی سازگار با OpenAI API (مانند **Strata Engine**، **llama.cpp**، **Ollama** و **LM Studio**) را به یک عامل مهندسی نرم‌افزار پایدار تبدیل می‌کند که می‌تواند جلسات چندساعته و چندفازی را روی کدبیس‌های واقعی و بدون نیاز به نظارت مداوم اجرا کند.
 به‌جای اینکه مدل محلی فایل‌های بزرگ را خراب کند، دچار سرریز کانتکست شود یا بدون پاس شدن تست‌ها پایان کار را اعلام کند، LAPO با **برنامه فازبندی‌شده**، **پچ اتمی چندبخشی**، **گیت‌های اعتبارسنجی واقعی**، **قفل‌گذاری فایل‌ها** و **بکاپ/بازگشت فوری** مسیر اجرا را کنترل می‌کند.
 ---
 ## قابلیت‌های کلیدی
@@ -33,37 +40,30 @@
 ## شروع سریع
 ### ۱. نصب از سورس
 </div>
-<div dir="ltr">
 ```bash
-git clone [https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator](https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator).git
+git clone https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator.git
 cd LAPO---Local-Ai-Project-Orchestrator
 pip install -e .
 ```
-</div>
 <div dir="rtl">
-یا فایل `.whl` آماده را مستقیماً از بخش [GitHub Releases]([https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator](https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator)/releases/tag/v1.4.2) دریافت و نصب کنید.
+یا فایل `.whl` آماده را مستقیماً از بخش [GitHub Releases](https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.2) دریافت و نصب کنید.
 ### ۲. اجرای LAPO
 </div>
-<div dir="ltr">
 ```bash
 lapo   # lapo_app:main
 ```
-</div>
 <div dir="rtl">
 ### ۳. اجرای تست‌های واحد
 </div>
-<div dir="ltr">
 ```bash
 pytest -q
 ```
-</div>
 <div dir="rtl">
 ---
 ## تنظیمات کلیدی اجرا (`RuntimeConfig`)
-رابط کاربری دسکتاپ و CLI هر دو از یک مدل تنظیمات واحد (`lapo/config.py`) استفاده می‌کنند که به‌ازای هر پروژه در `.orchestrator/project_settings.json` ذخیره می‌شود (کلیدهای API و اسرار هرگز روی دیسک ذخیره نمی‌شوند):
 | پارامتر | پیش‌فرض | کاربرد |
 | :--- | :--- | :--- |
-| `context_setting` | `"auto"` | تشخیص خودکار سقف کانتکست موتور یا تعیین دستی (مانند `64K`، `256K`، `512K`). |
+| `context_setting` | `"auto"` | تشخیص خودکار سقف کانتکست موتور یا تعیین دستی (`64K`، `256K`، `512K`). |
 | `compaction_threshold_pct` | `0.75` | فعال‌سازی Compaction کلی مکالمه هنگام رسیدن به ۷۵٪ سقف کانتکست. |
 | `write_compaction_min_chars` | `4000` | حداقل طول محتوای فایل نوشته‌شده برای خلاصه‌سازی در تاریخچه (`write_file` و `<file>`). |
 | `large_file_rewrite_min_bytes` / `min_lines` | `15360` / `300` | آستانه محافظت از فایل‌های بزرگ در برابر بازنویسی کامل و هدایت به `multi_patch_file`. |
@@ -74,9 +74,7 @@ pytest -q
 | `primary_proxy` / `fallback_proxy` | `None` | تست TCP و سوئیچ خودکار پروکسی برای زیرفرآیندها با دور زدن خودکار آدرس‌های محلی و LAN. |
 ---
 ## ساختار پوشه وضعیت پروژه
-LAPO تمام داده‌های کنترلی خود را تمیز و جداگانه داخل پوشه `.orchestrator/` در پروژه هدف نگه می‌دارد:
 </div>
-<div dir="ltr">
 ```text
 <workspace>/
 └── .orchestrator/
@@ -90,13 +88,8 @@ LAPO تمام داده‌های کنترلی خود را تمیز و جداگا�
     ├── logs/                       # خروجی بلند دستورات ترمینال
     └── reports/                    # گزارش‌ها و خروجی‌های اعتبارسنجی
 ```
-</div>
 <div dir="rtl">
 ---
 ## سازگاری با سرورهای مدل محلی
-LAPO با هر سرور سازگار با **`/v1/chat/completions`** کار می‌کند؛ از جمله:
-- **Strata Engine** (با تله‌متری بومی و پروفایل‌های آماده HotRod)
-- **llama.cpp server**
-- **Ollama**
-- **LM Studio**
+LAPO با هر سرور سازگار با **`/v1/chat/completions`** کار می‌کند؛ از جمله **Strata Engine**، **llama.cpp server**، **Ollama** و **LM Studio**.
 </div>
