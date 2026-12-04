@@ -40,7 +40,7 @@ class _FakeSSEResponse:
         self.closed = True
 class TestV110HotRod(unittest.TestCase):
     def test_version_and_profiles_exist(self) -> None:
-        self.assertEqual(lapo.__version__, "1.4.0")
+        self.assertEqual(lapo.__version__, "1.4.2")
         self.assertIn("gyro_m_256k_native", STRATA_HOTROD_PROFILES)
         self.assertIn("coder_iq1_m_128k", STRATA_HOTROD_PROFILES)
     def test_delete_file_unlocked_and_locked_guards(self) -> None:
@@ -77,7 +77,7 @@ class TestV110HotRod(unittest.TestCase):
             self.assertIn("error", dir_res)
             self.assertTrue(sub.is_dir())
     def test_append_only_history_hygiene_strips_thought_and_compacts_writes(self) -> None:
-        big_code = "\n".join(f"def fn_{i}(x): return x + {i}" for i in range(120))
+        big_code = "\n".join(f"def fn_{i}(x): return x + {i}" for i in range(200))
         big_thought = "Drafting full implementation... " * 400
         raw_msg = {
             "role": "assistant",

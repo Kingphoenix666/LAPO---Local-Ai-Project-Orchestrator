@@ -40,7 +40,7 @@ class _FakeVerificationManager:
 
 class TestV141Fixes(unittest.TestCase):
     def test_native_write_file_receipt_is_pending(self) -> None:
-        big = "x = 1\n" * 400
+        big = "x = 1\n" * 750
         raw = {
             "role": "assistant",
             "tool_calls": [
@@ -54,8 +54,8 @@ class TestV141Fixes(unittest.TestCase):
         self.assertNotIn("ALREADY sent & written to disk", compacted_content)
 
     def test_inline_compaction_only_marks_actually_written_files(self) -> None:
-        big_ok = "def ok():\n    return 1\n" * 100
-        big_fail = "def fail():\n    return 0\n" * 100
+        big_ok = "def ok():\n    return 1\n" * 220
+        big_fail = "def fail():\n    return 0\n" * 220
         raw = {
             "role": "assistant",
             "content": (

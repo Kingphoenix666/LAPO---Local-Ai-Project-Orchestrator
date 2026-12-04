@@ -35,7 +35,7 @@ class TestV120Improvements(unittest.TestCase):
         with TemporaryDirectory() as td:
             ws = Path(td)
             _, _, _, tools = self._make_tools(ws)
-            big_body = "x = 1\n" * 400
+            big_body = "x = 1\n" * 750
             raw_msg = {
                 "role": "assistant",
                 "content": "",

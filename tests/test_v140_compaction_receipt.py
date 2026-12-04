@@ -6,7 +6,7 @@ from lapo.core.orchestrator_guards import sanitize_assistant_message_with_metric
 from lapo.tools.tool_schemas import COMPACTION_STUB_RECEIPT_RE
 class TestV140CompactionReceipt(unittest.TestCase):
     def test_write_file_receipt_clarity_and_regex_match(self) -> None:
-        body = "def alpha():\n    return 1\n" + ("# padding line\n" * 120)
+        body = "def alpha():\n    return 1\n" + ("# padding line\n" * 300)
         raw_msg = {
             "role": "assistant",
             "content": "",
@@ -29,7 +29,7 @@ class TestV140CompactionReceipt(unittest.TestCase):
         self.assertIn("sha256=", compacted_content)
         self.assertIsNotNone(COMPACTION_STUB_RECEIPT_RE.search(compacted_content))
     def test_inline_file_receipt_clarity_and_regex_match(self) -> None:
-        body = "# Report\n" + ("finding line\n" * 130)
+        body = "# Report\n" + ("finding line\n" * 350)
         raw_msg = {
             "role": "assistant",
             "content": f'<file path="audit_reports/r.md">\n{body}</file>',

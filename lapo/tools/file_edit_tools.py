@@ -27,6 +27,48 @@ if TYPE_CHECKING:
     from lapo.tools.workspace_tools import WorkspaceTools
 
 
+def _validate_required_str_param(
+    args: Any,
+    param: str,
+    *,
+    allow_empty: bool = False,
+) -> Tuple[Optional[str], Optional[str]]:
+    """Validate a required string tool parameter before executing file operations."""
+    if not isinstance(args, dict) or param not in args or args.get(param) is None:
+        return None, json.dumps(
+            {
+                "success": False,
+                "error": "missing_required_parameter",
+                "message": f"Missing required parameter '{param}'.",
+                "parameter": param,
+            },
+            ensure_ascii=False,
+        )
+    raw_val = args.get(param)
+    if not isinstance(raw_val, str):
+        return None, json.dumps(
+            {
+                "success": False,
+                "error": "invalid_parameter_type",
+                "message": (
+                    f"Invalid type for parameter '{param}': expected string, "
+                    f"got {type(raw_val).__name__}."
+                ),
+                "parameter": param,
+            },
+            ensure_ascii=False,
+        )
+    if not allow_empty and not raw_val.strip():
+        return None, json.dumps(
+            {
+                "success": False,
+                "error": "invalid_parameter_value",
+                "message": f"Parameter '{param}' must be a non-empty string.",
+                "parameter": param,
+            },
+            ensure_ascii=False,
+        )
+    return raw_val, None
 class FileEditTools:
     """Executes all mutating workspace file operations and backup management."""
 
@@ -183,16 +225,22 @@ class FileEditTools:
 
     def handle_write_file(self, args: Dict[str, Any]) -> str:
         h = self._host
+        path_arg, path_err = _validate_required_str_param(args, "path")
+        if path_err is not None:
+            return path_err
+        content_arg, content_err = _validate_required_str_param(args, "content", allow_empty=True)
+        if content_err is not None:
+            return content_err
         pre_exists = False
         rel_check = ""
         try:
-            t_pre, rel_check = h._resolve_workspace_path(args["path"], allow_root=False)
+            t_pre, rel_check = h._resolve_workspace_path(path_arg, allow_root=False)
             pre_exists = t_pre.exists()
         except Exception:
             pass
         res = h._perform_safe_write(
-            args["path"],
-            args["content"],
+            path_arg,
+            content_arg,
             source="write_file",
             allow_shrink=bool(args.get("allow_shrink", False)),
             allow_full_rewrite=bool(args.get("allow_full_rewrite", False)),
@@ -219,7 +267,10 @@ class FileEditTools:
 
     def handle_patch_file(self, args: Dict[str, Any]) -> str:
         h = self._host
-        target, rel_posix = h._resolve_workspace_path(args["path"])
+        path_arg, path_err = _validate_required_str_param(args, "path")
+        if path_err is not None:
+            return path_err
+        target, rel_posix = h._resolve_workspace_path(path_arg)
         if "replacement_snippet" not in args or args.get("replacement_snippet") is None:
             unexpected = [
                 k for k in args.keys() if k not in ("path", "target_snippet", "replacement_snippet")
@@ -303,7 +354,10 @@ class FileEditTools:
 
     def handle_multi_patch_file(self, args: Dict[str, Any]) -> str:
         h = self._host
-        target, rel_posix = h._resolve_workspace_path(args["path"])
+        path_arg, path_err = _validate_required_str_param(args, "path")
+        if path_err is not None:
+            return path_err
+        target, rel_posix = h._resolve_workspace_path(path_arg)
         patches = args.get("patches")
         if not isinstance(patches, list) or not patches:
             return json.dumps({"error": "MULTI_PATCH_INVALID: 'patches' must be a non-empty list."}, ensure_ascii=False)
@@ -403,7 +457,10 @@ class FileEditTools:
 
     def handle_append_file(self, args: Dict[str, Any]) -> str:
         h = self._host
-        target, rel_posix = h._resolve_workspace_path(args["path"])
+        path_arg, path_err = _validate_required_str_param(args, "path")
+        if path_err is not None:
+            return path_err
+        target, rel_posix = h._resolve_workspace_path(path_arg)
         h._enforce_phase_mode_write_policy(rel_posix, "append_file")
         addition = str(args.get("content", ""))
         ensure_newline = bool(args.get("ensure_newline", True))
@@ -456,7 +513,10 @@ class FileEditTools:
 
     def handle_delete_file(self, args: Dict[str, Any]) -> str:
         h = self._host
-        target, rel_posix = h._resolve_workspace_path(args["path"], allow_root=False)
+        path_arg, path_err = _validate_required_str_param(args, "path")
+        if path_err is not None:
+            return path_err
+        target, rel_posix = h._resolve_workspace_path(path_arg, allow_root=False)
         if not target.exists():
             return json.dumps({"error": f"File not found: {rel_posix}"}, ensure_ascii=False)
         if target.is_dir():
@@ -501,7 +561,10 @@ class FileEditTools:
 
     def handle_restore_backup(self, args: Dict[str, Any]) -> str:
         h = self._host
-        target, rel_posix = h._resolve_workspace_path(args["path"], allow_root=False)
+        path_arg, path_err = _validate_required_str_param(args, "path")
+        if path_err is not None:
+            return path_err
+        target, rel_posix = h._resolve_workspace_path(path_arg, allow_root=False)
         raw_backup = str(args.get("backup_name", "") or "").strip()
         if not raw_backup or Path(raw_backup).name != raw_backup or "/" in raw_backup or "\\" in raw_backup:
             raise PermissionError("Invalid backup_name.")

@@ -383,6 +383,7 @@ class ProjectOrchestrator:
         compact_file_writes: bool = True,
         inline_written: Optional[List[str]] = None,
         is_truncated_empty: bool = False,
+        write_compaction_min_chars: int = 4000,
     ) -> Tuple[Dict[str, Any], int]:
         return sanitize_assistant_message_with_metrics(
             raw_msg,
@@ -390,6 +391,7 @@ class ProjectOrchestrator:
             compact_file_writes=compact_file_writes,
             inline_written=inline_written,
             is_truncated_empty=is_truncated_empty,
+            write_compaction_min_chars=write_compaction_min_chars,
         )
 
     @staticmethod
@@ -711,6 +713,7 @@ class ProjectOrchestrator:
                     compact_file_writes=getattr(self.config, "compact_history_file_writes", True),
                     inline_written=inline_written,
                     is_truncated_empty=is_truncated_empty,
+                    write_compaction_min_chars=getattr(self.config, "write_compaction_min_chars", 4000),
                 )
                 if chars_stripped > 0:
                     self.usage_ledger.record_history_compaction_savings(chars_stripped)

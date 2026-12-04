@@ -16,6 +16,7 @@ from lapo.events import EventBus, EventType
 
 
 ANTI_THRASHING_EXEMPT_PREFIXES: Tuple[str, ...] = (".lapo-command/",)
+DEFAULT_WRITE_COMPACTION_MIN_CHARS: int = 4000
 
 
 def is_substantive_path(
@@ -153,6 +154,7 @@ def sanitize_assistant_message_with_metrics(
     compact_file_writes: bool = True,
     inline_written: Optional[List[str]] = None,
     is_truncated_empty: bool = False,
+    write_compaction_min_chars: int = DEFAULT_WRITE_COMPACTION_MIN_CHARS,
 ) -> Tuple[Dict[str, Any], int]:
     """
     Append-only single-pass history hygiene applied ONCE before inserting into history.
@@ -160,6 +162,7 @@ def sanitize_assistant_message_with_metrics(
     """
     history_msg = copy.deepcopy(raw_msg)
     chars_stripped = 0
+    min_write_chars = max(0, int(write_compaction_min_chars))
 
     if strip_reasoning and history_msg.get("reasoning_content"):
         chars_stripped += len(str(history_msg.get("reasoning_content") or ""))
@@ -183,7 +186,7 @@ def sanitize_assistant_message_with_metrics(
                 and fn_name == "write_file"
                 and isinstance(parsed_args, dict)
                 and isinstance(parsed_args.get("content"), str)
-                and len(parsed_args["content"]) > 1200
+                and len(parsed_args["content"]) > min_write_chars
             ):
                 c_body = parsed_args["content"]
                 path_lbl = str(parsed_args.get("path") or "unknown")
@@ -213,7 +216,7 @@ def sanitize_assistant_message_with_metrics(
                 nonlocal chars_stripped
                 fpath = match.group(1)
                 body = match.group(2)
-                if len(body) <= 1200:
+                if len(body) <= min_write_chars:
                     return match.group(0)
                 if _norm_rel_path(fpath) not in written_set:
                     return match.group(0)
@@ -248,11 +251,15 @@ def sanitize_assistant_message_with_metrics(
 
     return history_msg, chars_stripped
 
-def sanitize_assistant_message_for_history(raw_msg: Dict[str, Any]) -> Dict[str, Any]:
+def sanitize_assistant_message_for_history(
+    raw_msg: Dict[str, Any],
+    write_compaction_min_chars: int = DEFAULT_WRITE_COMPACTION_MIN_CHARS,
+) -> Dict[str, Any]:
     msg, _ = sanitize_assistant_message_with_metrics(
         raw_msg,
         strip_reasoning=True,
         compact_file_writes=True,
+        write_compaction_min_chars=write_compaction_min_chars,
     )
     return msg
 

@@ -74,7 +74,7 @@ class TestV130FinalPolish(unittest.TestCase):
             "CSV_HEADERS = ('id', 'amount')\n"
             "class Exporter:\n    pass\n"
             "def to_csv(rows):\n    return ''\n"
-            + ("# filler line\n" * 150)
+            + ("# filler line\n" * 300)
         )
         summary = extract_compact_symbol_summary(py_src, path_lbl="ledger/exporter.py")
         self.assertIn("__all__=[CSV_HEADERS, to_csv, Exporter]", summary)

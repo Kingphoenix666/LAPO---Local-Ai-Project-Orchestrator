@@ -130,7 +130,7 @@ class TestV111GuardsAndTools(unittest.TestCase):
         self.assertIsNotNone(warn)
         self.assertIn("ANTI-THRASHING GUARD", warn)
 
-        big_body = "x = 1\n" * 300
+        big_body = "x = 1\n" * 750
         raw_msg = {
             "role": "assistant",
             "tool_calls": [

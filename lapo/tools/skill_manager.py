@@ -15,6 +15,42 @@ from lapo.config import RuntimeConfig
 from lapo.tools.workspace_security import resolve_skills_path
 
 
+def _validate_required_str_param(args: Any, param: str) -> Tuple[Optional[str], Optional[str]]:
+    if not isinstance(args, dict) or param not in args or args.get(param) is None:
+        return None, json.dumps(
+            {
+                "success": False,
+                "error": "missing_required_parameter",
+                "message": f"Missing required parameter '{param}'.",
+                "parameter": param,
+            },
+            ensure_ascii=False,
+        )
+    raw_val = args.get(param)
+    if not isinstance(raw_val, str):
+        return None, json.dumps(
+            {
+                "success": False,
+                "error": "invalid_parameter_type",
+                "message": (
+                    f"Invalid type for parameter '{param}': expected string, "
+                    f"got {type(raw_val).__name__}."
+                ),
+                "parameter": param,
+            },
+            ensure_ascii=False,
+        )
+    if not raw_val.strip():
+        return None, json.dumps(
+            {
+                "success": False,
+                "error": "invalid_parameter_value",
+                "message": f"Parameter '{param}' must be a non-empty string.",
+                "parameter": param,
+            },
+            ensure_ascii=False,
+        )
+    return raw_val, None
 class SkillManager:
     """Handles `list_skills` and `read_skill` safely within the configured read-only skills directory."""
 
@@ -39,8 +75,9 @@ class SkillManager:
             return []
         has_slash = "/" in norm
         matches: List[Tuple[Path, str]] = []
+        skills_root_resolved = skills_root.resolve()
 
-        for root_dir, dirnames, filenames in os.walk(skills_root):
+        for root_dir, dirnames, filenames in os.walk(skills_root_resolved):
             dirnames[:] = [d for d in sorted(dirnames) if not d.startswith(".")]
             root_path = Path(root_dir)
             for fname in sorted(filenames):
@@ -48,7 +85,7 @@ class SkillManager:
                     continue
                 candidate = root_path / fname
                 try:
-                    cand_rel = candidate.resolve().relative_to(skills_root).as_posix()
+                    cand_rel = candidate.resolve().relative_to(skills_root_resolved).as_posix()
                 except Exception:
                     continue
                 matched = (cand_rel == norm or cand_rel.endswith("/" + norm)) if has_slash else (fname == norm)
@@ -63,7 +100,23 @@ class SkillManager:
         return matches
 
     def list_skills(self, args: Dict[str, Any]) -> str:
-        target, rel_posix = self.resolve_path(args.get("path", "."), allow_root=True)
+        raw_path = args.get("path", ".") if isinstance(args, dict) else "."
+        if raw_path is None or (isinstance(raw_path, str) and not raw_path.strip()):
+            raw_path = "."
+        elif not isinstance(raw_path, str):
+            return json.dumps(
+                {
+                    "success": False,
+                    "error": "invalid_parameter_type",
+                    "message": (
+                        "Invalid type for parameter 'path': expected string, "
+                        f"got {type(raw_path).__name__}."
+                    ),
+                    "parameter": "path",
+                },
+                ensure_ascii=False,
+            )
+        target, rel_posix = self.resolve_path(raw_path, allow_root=True)
         if not target.is_dir():
             return json.dumps({"error": f"Skills directory not found: {rel_posix}"}, ensure_ascii=False)
 
@@ -72,17 +125,19 @@ class SkillManager:
             for p in sorted(target.iterdir())
             if not p.name.startswith(".")
         ]
-        payload: Dict[str, Any] = {"skills_path": rel_posix, "entries": entries}
-        if rel_posix not in (".", ""):
-            payload["read_paths"] = [
-                f"{rel_posix}/{entry}"
-                for entry in entries
-                if not entry.endswith("/")
-            ]
+        prefix = "" if rel_posix in (".", "") else f"{rel_posix}/"
+        payload: Dict[str, Any] = {
+            "skills_path": rel_posix,
+            "entries": entries,
+            "read_paths": [f"{prefix}{entry}" for entry in entries if not entry.endswith("/")],
+        }
         return json.dumps(payload, ensure_ascii=False)
 
     def read_skill(self, args: Dict[str, Any]) -> str:
-        target, rel_posix = self.resolve_path(args["path"], allow_root=False)
+        path_arg, path_err = _validate_required_str_param(args, "path")
+        if path_err is not None:
+            return path_err
+        target, rel_posix = self.resolve_path(path_arg, allow_root=False)
         if not target.is_file():
             skills_root = self._get_skills_root()
             if skills_root is not None and skills_root.is_dir():

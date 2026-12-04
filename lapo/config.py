@@ -638,6 +638,7 @@ class RuntimeConfig:
     # HotRod v1.1.0 history hygiene, watchdog, compaction & telemetry controls
     strip_history_reasoning: bool = True
     compact_history_file_writes: bool = True
+    write_compaction_min_chars: int = 4000
     thought_watchdog_enabled: bool = True
     thought_watchdog_max_chars: int = 32000
     max_compaction_summary_chars: int = 4000
@@ -712,6 +713,9 @@ class RuntimeConfig:
             raise ValueError("max_gen_tokens must be at least 512.")
         if self.read_timeout_s < 10:
             raise ValueError("read_timeout_s must be at least 10 seconds.")
+        self.write_compaction_min_chars = int(self.write_compaction_min_chars)
+        if self.write_compaction_min_chars < 0:
+            raise ValueError("write_compaction_min_chars must be >= 0.")
         if self.thought_watchdog_max_chars < 0:
             raise ValueError("thought_watchdog_max_chars must be >= 0.")
         if self.max_compaction_summary_chars < 500:
@@ -833,6 +837,7 @@ class RuntimeConfig:
             "max_gen_tokens": self.max_gen_tokens,
             "strip_history_reasoning": self.strip_history_reasoning,
             "compact_history_file_writes": self.compact_history_file_writes,
+            "write_compaction_min_chars": self.write_compaction_min_chars,
             "thought_watchdog_enabled": self.thought_watchdog_enabled,
             "thought_watchdog_max_chars": self.thought_watchdog_max_chars,
             "max_compaction_summary_chars": self.max_compaction_summary_chars,
@@ -914,6 +919,7 @@ class RuntimeConfig:
             max_tool_output_chars=int(data.get("max_tool_output_chars", 32000)),
             strip_history_reasoning=bool(data.get("strip_history_reasoning", True)),
             compact_history_file_writes=bool(data.get("compact_history_file_writes", True)),
+            write_compaction_min_chars=int(data.get("write_compaction_min_chars", 4000)),
             thought_watchdog_enabled=bool(data.get("thought_watchdog_enabled", True)),
             thought_watchdog_max_chars=int(data.get("thought_watchdog_max_chars", 32000)),
             max_compaction_summary_chars=int(data.get("max_compaction_summary_chars", 4000)),
