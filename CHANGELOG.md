@@ -1,45 +1,118 @@
 # Changelog
-
 All notable changes to **LAPO (Local AI Project Orchestrator)** are documented in this file.
-
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-
 ---
-
+## [1.4.2] - 2026-12-04
+### Added
+- **Configurable Write Compaction Threshold (`write_compaction_min_chars`, default `4000`):** Added an independent `RuntimeConfig` setting passed to `sanitize_assistant_message_with_metrics` so small written files stay intact in assistant history (avoiding redundant follow-up `read_file` calls) without modifying global context compaction (`compaction_threshold_pct`).
+- **Structured Parameter Validation (`lapo/tools/file_edit_tools.py`, `lapo/tools/skill_manager.py`):** Added `_validate_required_str_param` across `write_file`, `patch_file`, `multi_patch_file`, `append_file`, `delete_file`, `restore_backup`, `list_skills`, and `read_skill` to return structured JSON errors (`missing_required_parameter`, `invalid_parameter_type`, `invalid_parameter_value`) instead of raw Python `KeyError` messages.
+- **Regression Tests:** Added `tests/test_v142_improvements.py` covering threshold size bands, config roundtrip, structured parameter errors, uniform skill `read_paths`, ambiguity `candidates`, and path-traversal blocking (`152 passed`).
+### Changed
+- **Uniform `list_skills` / `read_skill` Resolution:** `list_skills` now always emits `read_skill`-ready `read_paths` (including at the skills root `.`), and `_find_matching_skill_files` resolves `skills_root` reliably before computing relative paths.
+- **Package Metadata:** Bumped version to `1.4.2` in `pyproject.toml` and `lapo/__init__.py`.
+---
+## [1.4.1] - 2026-12-04
+### Fixed
+- **Accurate Write Compaction Receipts (`lapo/core/orchestrator_guards.py`):** Distinguished native `write_file` tool calls (`WRITE STATUS: PENDING` prior to execution) from already-persisted inline `<file>` writes (`WRITE STATUS: SUCCESS`), and only marked inline files that actually wrote to disk.
+- **Phase Editor `report_paths` Persistence (`lapo/ui/phase_editor.py`):** Preserved and editable `report_paths` configuration inside the desktop GUI phase editor.
+- **Post-Green Worktree Fingerprint Check:** Verified worktree fingerprint consistency after passing checks so silent mutations between checks and `complete_phase` are caught.
+- **Probe Hash Tracking & Rewrite Reason:** Hardened repeated read/probe stall tracking with content/probe hashing and improved Large-File Rewrite Guard `rewrite_reason` handling.
+- **Regression Tests:** Added `tests/test_v141_fixes.py`.
+---
 ## [1.4.0] - 2026-12-03
-
 ### Added
 - **Atomic File Editing Tools:**
   - `multi_patch_file`: Apply multiple non-overlapping targeted patches in a single atomic call with ambiguity/overlap validation and optional `expected_sha256` optimistic concurrency protection.
   - `append_file`: Safely append content to existing or new files with `ensure_newline` handling, safety checks, and automatic backups.
-- **Large-File Rewrite Guard:** Prevents unintended full-file rewrites on large existing files unless `allow_full_rewrite=true` (with `rewrite_reason`) is explicitly supplied, nudging models toward `multi_patch_file`, `patch_file`, or `append_file`.
+- **Large-File Rewrite Guard:** Prevents unintended full-file rewrites on large existing files unless `allow_full_rewrite=true` (with `rewrite_reason`) is explicitly supplied, guiding models toward `multi_patch_file`, `patch_file`, or `append_file`.
+- **Phase-Mode Read-Only Enforcement:** Hardened `audit` and `verify` phase modes with `report_paths` allowlists and terminal mutation detection (`tests/test_v140_phase_mode_and_postgreen.py`).
 - **Terminal Log Offloading:** Long `run_terminal` outputs are truncated cleanly in tool payloads while writing complete output to `.orchestrator/logs/terminal_*.log`, readable via `read_file`.
-- **Smart Skills Path Resolution (`lapo/tools/skill_manager.py`):**
-  - `list_skills` now includes `read_paths` for subdirectories so models immediately see full paths ready for `read_skill`.
-  - `read_skill` now supports safe unique-filename fallback resolution inside `skills_root` (and returns explicit `candidates` if multiple files share a name).
-- **Modular `lapo/tools/` Architecture:**
-  - Extracted `lapo/tools/file_edit_tools.py` for mutating file operations, inline `<file>` writes, and backup/restore management.
-  - Extracted `lapo/tools/vision_tools.py` for multimodal `inspect_image` handling, SHA-256 visual evidence caching, and pending attachment queueing.
-  - Extracted `lapo/tools/skill_manager.py` for read-only skills browsing and chunked file reading.
-- **Legacy Live Request Migration Test:** Added unit test coverage verifying legacy root `user_request.json` files are consumed and archived cleanly into `.orchestrator/requests/`.
-
+- **Smart Skills Path Resolution (`lapo/tools/skill_manager.py`):** Added subdirectory `read_paths` in `list_skills` and safe unique-filename fallback resolution (with `candidates` on collisions) in `read_skill`.
+- **Modular `lapo/tools/` Architecture:** Extracted `file_edit_tools.py`, `vision_tools.py`, and `skill_manager.py` out of `workspace_tools.py`.
+- **Regression Tests:** Added `tests/test_v140_file_tools.py`, `tests/test_v140_compaction_receipt.py`, and `tests/test_v140_phase_mode_and_postgreen.py`.
 ### Changed
-- **Clean Workspace Live Requests (`lapo/core/live_request_manager.py`):**
-  - `publish_live_request_file` now writes `user_request.json` directly to `.orchestrator/requests/user_request.json` instead of the target workspace root.
-  - `LiveRequestManager.poll_once` moves consumed requests directly to `.orchestrator/requests/readed_user_request_<timestamp>.json` (eliminating duplicate copies and keeping target repository `git status` and `worktree_fingerprint` untouched).
-  - Maintained automatic fallback support for manually placed `Workspace/user_request.json` files.
-- **Refactored `lapo/tools/workspace_tools.py`:** Streamlined from 1,000+ lines down to a focused ~330-line dispatcher with 100% backward-compatible method delegation.
-- **Updated E2E & Live Request Tests:** Aligned `tests/test_integration_e2e.py` and `tests/test_live_requests.py` to assert clean workspace root behavior alongside `.orchestrator/requests/` archiving.
-
+- **Clean Workspace Live Requests (`lapo/core/live_request_manager.py`):** Moved `user_request.json` creation and archiving into `.orchestrator/requests/` (with legacy root fallback) so target workspace `git status` and `worktree_fingerprint` stay clean.
+- **Streamlined `lapo/tools/workspace_tools.py`:** Refactored from 1,000+ lines into a focused dispatcher with full backward-compatible delegation.
 ### Fixed
 - **Missing Type Import:** Added missing `Tuple` import in `lapo/core/live_request_manager.py`.
-- **Flaky Windows Tkinter Test Skips:** Stabilized `tests/test_v130_final_polish.py` by flushing `update_idletasks()` on teardown and adding a bounded retry helper (`_new_tk_root`) for rapid consecutive `tk.Tk()` initializations on Windows (`142 passed, 0 skipped`).
-
+- **Windows Tkinter Test Stability:** Stabilized `tests/test_v130_final_polish.py` teardown and rapid `tk.Tk()` initialization retries on Windows.
 ---
-
-## [1.3.2] - Prior Release
-
-### Highlights
-- Hardened phase-mode read-only enforcement (`audit` and `verify` modes with `report_paths` allowlist and terminal mutation detection).
-- Improved desktop Treeview UX (`TreeviewEnhancer` zebra striping, natural sorting, column autofit) and UTF-8 BOM-safe JSON loading.
-- Added vision capability probing (`props.modalities.vision`), graceful text-only visual skip logging, and SHA-256 visual evidence reuse.
+## [1.3.2] - 2026-12-02
+### Fixed
+- **Verification Cache Safety (`tests/test_v132_cache_safety.py`):** Restricted default verification caching to local reproducible runners and enforced pre/post worktree fingerprint verification.
+- **Visual Evidence Integrity (`tests/test_v132_visual_evidence.py`):** Required a meaningful completed assistant reply and sanitized endpoint identity before recording reusable SHA-256 visual evidence.
+- **Unverified Visual Decode Tracking (`tests/test_v132_unverified_decode.py`):** Recorded local `IMAGE_DECODE_ERROR` events in `unverified_visual_checks` and final phase reports.
+- **Vision Capability Metadata Matching (`tests/test_v132_vision_metadata_matching.py`):** Kept vision capability `UNKNOWN` when the configured model ID does not match `/v1/models`.
+- **Resume Checkpoint Modal Focus (`tests/test_v132_resume_modal_focus.py`):** Wired the Resume checkpoint picker to shared modal focus helpers without duplicate `grab_set` calls.
+---
+## [1.3.1] - 2026-12-02
+### Added
+- **Vision Inspection & Reliability (`tests/test_v131_vision_inspect_image.py`, `tests/test_v131_vision_reliability.py`):** Added `inspect_image` multimodal tool, capability probing (`props.modalities.vision`), graceful text-only visual skip logging, and SHA-256 visual evidence caching.
+- **Smart Verification & Phase Handoff (`tests/test_v131_smart_verification_and_handoff.py`):** Added smart verification caching and cleaner cross-phase context handoff.
+### Fixed
+- **Windows 11 Modal Focus (`tests/test_v131_modal_focus.py`):** Fixed dialog focus and z-order stacking behavior for modal popups on Windows 11.
+---
+## [1.3.0] - 2026-11-30
+### Added
+- **Multi-Profile Terminal Execution (`tests/test_v130_terminal_full_access.py`):** Introduced `TerminalConfig` with three explicit profiles (`restricted`, `approved_full_access`, `trusted_full_access`), configurable shell/timeout, secret redaction, and `locked_file_policy` (`auto_restore`, `warn_only`, `quarantine`).
+- **Atomic Backup & Rollback (`tests/test_v130_backup_rollback.py`):** Added `BackupConfig` with automatic Phase Milestone snapshots, periodic timed snapshots, instant rollback/rollforward, and automatic `pre_rollback` safety copies.
+- **Unified Settings Architecture (`tests/test_v130_settings.py`):** Separated global `UserSettings` from per-project `.orchestrator/project_settings.json` (never persisting API keys or secrets).
+- **Desktop UI Overhaul & Final Polish (`tests/test_v130_final_polish.py`):** Added `TreeviewEnhancer` (zebra striping, natural sorting, column autofit), UTF-8 BOM-safe JSON loading, and symbol-embedded compaction stubs.
+---
+## [1.2.0] - 2026-11-29
+### Added
+- **Single-File `search_text`:** Added targeted search within an individual file path in addition to directory searches.
+- **Explicit Anti-Mimicry Compaction Stub:** Updated compacted write placeholders so models cannot confuse stubs with real code content.
+- **Anti-Thrashing & Read/Probe Stall Guards:** Added configurable `max_same_file_edits` and `max_read_probe_streak` loop-prevention guards.
+- **Terminal Lock Protection & Windows UTF-8 PowerShell:** Automatically detected and restored locked-file mutations from `run_terminal` and enforced UTF-8 I/O wrapping on PowerShell (`tests/test_v120_improvements.py`).
+---
+## [1.1.1] - 2026-11-28
+### Added
+- **Shrink Guard & `restore_backup`:** Blocked accidental severe file truncation during overwrites and exposed per-file backup restoration (`tests/test_v111_guards.py`).
+- **Chunked `read_skill`:** Added `start_line` / `end_line` chunked reading for large skill documents.
+- **TypeScript / JavaScript AST Map:** Extended compaction AST summaries to cover TS/JS symbols alongside Python.
+- **Thrashing Guard & GUI Exit Confirmation:** Added repeated-edit detection and safe confirmation before closing active desktop sessions.
+---
+## [1.1.0] - 2026-11-25
+### Added
+- **Strata HotRod Profiles & Live Telemetry:** Built-in inference presets (`gyro_m_256k_native`, `gyro_m_512k`, `coder_iq1_m_128k`, `coder_iq1_m_64k`, `coder_iq1_m_64k_mtp_int8`) and Strata `0.1.67` live engine telemetry (`tests/test_v110_hotrod.py`).
+- **Append-Only History Hygiene:** Automatic stripping of past reasoning traces and compaction of large file writes with usage ledger savings tracking.
+- **Thought Watchdog & AST Compaction:** Guarded against runaway reasoning loops and injected AST symbol maps during full context compaction.
+- **`delete_file` Tool:** Added lock-aware, backup-safe file deletion.
+---
+## [1.0.3] - 2026-11-23
+### Fixed
+- **Universal Reasoning Stream Parser:** Improved streaming adapter parsing across OpenAI-compatible servers returning reasoning/thinking tokens in differing field formats.
+---
+## [1.0.2] - 2026-11-19
+### Added
+- **Proxy Failover & Private LAN Bypass:** Added primary/fallback TCP-probed proxy failover controls in GUI/CLI while automatically bypassing loopback and private LAN/MikroTik endpoints (`tests/test_proxy_and_bootstrap.py`).
+- **Autonomous Dependency Bootstrap:** Enabled pre-flight `npm` / `pip` installation routed through the active proxy in `VerificationManager`.
+---
+## [1.0.1] - 2026-11-19
+### Added
+- **Streaming Progress & Recovery (`tests/test_v101_improvements.py`):** Added live tool-argument streaming progress indicators, ANSI log sanitization, and anti-loop truncated-JSON recovery messages.
+### Fixed
+- **Desktop Layout Clipping:** Fixed GUI footer and live request bar clipping on initial window open.
+---
+## [1.0.0] - 2026-11-19
+### Added
+- **Initial Public Release of LAPO (Local AI Project Orchestrator):**
+  - Phased execution engine (`phase_execution_plan.json`) with verification gates (`run_checks`, `complete_phase`) and atomic file locking (`locks.json`).
+  - Resumable session recovery (`journal.json`, `state.json`), context compaction, usage ledger, and live mid-run user requests.
+  - Desktop GUI (Tkinter) + CLI interface supporting local OpenAI-compatible LLM endpoints.
+  - MIT License and bilingual English/Persian documentation.
+---
+[1.4.2]: https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/compare/v1.4.1...v1.4.2
+[1.4.1]: https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/compare/v1.4.0...v1.4.1
+[1.4.0]: https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/compare/v1.3.2...v1.4.0
+[1.3.2]: https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/compare/v1.3.1...v1.3.2
+[1.3.1]: https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/compare/v1.3.0...v1.3.1
+[1.3.0]: https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/compare/v1.2.0...v1.3.0
+[1.2.0]: https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/compare/v1.1.1...v1.2.0
+[1.1.1]: https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/compare/v1.1.0...v1.1.1
+[1.1.0]: https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/compare/v1.0.3...v1.1.0
+[1.0.3]: https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/compare/v1.0.2...v1.0.3
+[1.0.2]: https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/compare/v1.0.1...v1.0.2
+[1.0.1]: https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/compare/v1.0.0...v1.0.1
+[1.0.0]: https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.0.0
