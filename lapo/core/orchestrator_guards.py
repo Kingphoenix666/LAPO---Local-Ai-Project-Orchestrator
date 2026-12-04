@@ -140,6 +140,13 @@ def build_truncated_json_recovery_message(
     )
 
 
+def _norm_rel_path(raw_p: str) -> str:
+    p = (raw_p or "").strip().replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    return p
+
+
 def sanitize_assistant_message_with_metrics(
     raw_msg: Dict[str, Any],
     strip_reasoning: bool = True,
@@ -185,10 +192,12 @@ def sanitize_assistant_message_with_metrics(
                 c_sha = hashlib.sha256(c_body.encode("utf-8", errors="replace")).hexdigest()[:16]
                 receipt = (
                     f"[compacted from history: ORCHESTRATOR COMPACTED (NOT FILE CONTENT) — "
+                    f"WRITE STATUS: PENDING (check following tool_result for actual write outcome; "
+                    f"write success alone is NOT project verification) | "
                     f"Full {len(c_body)}-char ({c_body.count(chr(10)) + 1}-line, sha256={c_sha}) payload for '{path_lbl}' "
-                    f"was ALREADY sent & written to disk (check tool_result for write status; write success is NOT project verification). "
-                    f"Only this chat-history copy was shortened to save context tokens.{sym_part} "
-                    f"Do NOT re-read to verify the write succeeded unless tool_result reported an error. "
+                    f"was submitted to write_file; only this chat-history copy was shortened to save context tokens.{sym_part} "
+                    f"Do NOT assume the write succeeded if tool_result reported an error; "
+                    f"do NOT re-read solely to prove the write succeeded when tool_result reports ok. "
                     f"NEVER copy, echo, or imitate this placeholder text in write_file/patch_file tool calls.]"
                 )
                 compact_args = json.dumps({"path": path_lbl, "content": receipt}, ensure_ascii=False)
@@ -198,11 +207,15 @@ def sanitize_assistant_message_with_metrics(
     content_val = history_msg.get("content")
     if isinstance(content_val, str) and content_val:
         if compact_file_writes and inline_written:
+            written_set = {_norm_rel_path(p) for p in inline_written if _norm_rel_path(p)}
+
             def _compact_inline(match: re.Match[str]) -> str:
                 nonlocal chars_stripped
                 fpath = match.group(1)
                 body = match.group(2)
                 if len(body) <= 1200:
+                    return match.group(0)
+                if _norm_rel_path(fpath) not in written_set:
                     return match.group(0)
                 sym_summary = extract_compact_symbol_summary(body, path_lbl=fpath)
                 sym_part = f" Top-level symbols: {sym_summary}." if sym_summary else ""
@@ -234,7 +247,6 @@ def sanitize_assistant_message_with_metrics(
             history_msg["content"] = short_notice
 
     return history_msg, chars_stripped
-
 
 def sanitize_assistant_message_for_history(raw_msg: Dict[str, Any]) -> Dict[str, Any]:
     msg, _ = sanitize_assistant_message_with_metrics(

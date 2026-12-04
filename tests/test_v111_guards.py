@@ -141,13 +141,13 @@ class TestV111GuardsAndTools(unittest.TestCase):
         self.assertGreater(saved, 0)
         args_str = sanitized["tool_calls"][0]["function"]["arguments"]
         self.assertIn("[compacted from history:", args_str)
-        self.assertIn("ALREADY sent & written to disk", args_str)
+        self.assertIn("WRITE STATUS: PENDING", args_str)
 
 
     def test_compaction_stub_guard_blocks_write_patch_and_inline(self) -> None:
         stub = (
             "[compacted from history: actual 16240 chars, 236 lines for docs/report.md "
-            "were ALREADY sent & written to disk; this stub is display-only to save tokens]"
+            "were WRITE STATUS: PENDING; this stub is display-only to save tokens]"
         )
         res_write = json.loads(self.tools.execute("write_file", {"path": "docs/report.md", "content": stub}))
         self.assertIn("COMPACTION_STUB_BLOCKED", res_write.get("error", ""))

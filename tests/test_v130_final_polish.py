@@ -96,8 +96,8 @@ class TestV130FinalPolish(unittest.TestCase):
         self.assertGreater(saved, 500)
         stub = json.loads(sanitized["tool_calls"][0]["function"]["arguments"])["content"]
         self.assertIn("ORCHESTRATOR COMPACTED", stub)
-        self.assertIn("ALREADY sent & written to disk", stub)
-        self.assertIn("Do NOT re-read to verify", stub)
+        self.assertIn("WRITE STATUS: PENDING", stub)
+        self.assertIn("WRITE STATUS: PENDING", stub)
         self.assertIn("Top-level symbols:", stub)
         self.assertIn("to_csv", stub)
     def test_3_stall_guard_exempts_terminal_log_reads(self) -> None:

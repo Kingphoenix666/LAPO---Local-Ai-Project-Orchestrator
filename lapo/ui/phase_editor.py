@@ -18,6 +18,23 @@ class PhaseEditor(ttk.LabelFrame):
     - Explicit 'Finish Phases Input' lock-in before execution
     """
 
+    @staticmethod
+    def _parse_report_paths(raw: str) -> List[str]:
+        items: List[str] = []
+        seen: set[str] = set()
+        for part in raw.replace("\n", ",").replace(";", ",").split(","):
+            norm = part.strip().replace("\\", "/")
+            while norm.startswith("./"):
+                norm = norm[2:]
+            if norm and norm not in seen:
+                seen.add(norm)
+                items.append(norm)
+        return items
+
+    @staticmethod
+    def _format_report_paths(paths: List[str]) -> str:
+        return ", ".join(str(p).strip() for p in (paths or []) if str(p).strip())
+
     def __init__(
         self,
         parent: tk.Widget,
@@ -108,6 +125,21 @@ class PhaseEditor(ttk.LabelFrame):
         prompt_scroll.pack(side="right", fill="y")
         self.prompt_text.bind("<KeyRelease>", lambda _e: self._save_editors_to_selected())
         self._attach_context_menu(self.prompt_text)
+
+        # Row 3.5: Allowed Report Paths (used in audit/verify modes)
+        rp_row = ttk.Frame(self, style="Panel.TFrame")
+        rp_row.pack(fill="x", pady=(6, 0))
+        self.lbl_report_paths = ttk.Label(
+            rp_row,
+            text="Report Paths (audit/verify, comma-separated):",
+            style="Muted.TLabel",
+        )
+        self.lbl_report_paths.pack(side="left", padx=(0, 6))
+        self.report_paths_var = tk.StringVar(value="")
+        self.ent_report_paths = ttk.Entry(rp_row, textvariable=self.report_paths_var)
+        self.ent_report_paths.pack(side="left", fill="x", expand=True)
+        self.ent_report_paths.bind("<KeyRelease>", lambda _e: self._save_editors_to_selected())
+        self.ent_report_paths.bind("<FocusOut>", lambda _e: self._save_editors_to_selected())
 
         # Row 4: Verification commands editor
         ttk.Label(
@@ -224,6 +256,7 @@ class PhaseEditor(ttk.LabelFrame):
             return
         self._phases[self._selected_index]["prompt"] = self.prompt_text.get("1.0", "end-1c").strip()
         self._phases[self._selected_index]["phase_mode"] = self.mode_var.get() or "implement"
+        self._phases[self._selected_index]["report_paths"] = self._parse_report_paths(self.report_paths_var.get())
         raw_cmds = self.cmds_text.get("1.0", "end-1c").splitlines()
         self._phases[self._selected_index]["verification_commands"] = [
             c.strip() for c in raw_cmds if c.strip()
@@ -239,6 +272,9 @@ class PhaseEditor(ttk.LabelFrame):
         self.prompt_text.configure(state="normal")
         self.cmds_text.configure(state="normal")
 
+        self.ent_report_paths.configure(state="normal")
+        self.report_paths_var.set(self._format_report_paths(phase.get("report_paths", [])))
+
         self.prompt_text.delete("1.0", "end")
         self.prompt_text.insert("1.0", phase.get("prompt", ""))
 
@@ -249,6 +285,7 @@ class PhaseEditor(ttk.LabelFrame):
         if was_locked:
             self.prompt_text.configure(state="disabled")
             self.cmds_text.configure(state="disabled")
+            self.ent_report_paths.configure(state="disabled")
 
     def select_phase(self, index: int) -> None:
         self._save_editors_to_selected()
@@ -265,6 +302,8 @@ class PhaseEditor(ttk.LabelFrame):
         new_num = len(self._phases) + 1
         self._phases.append(
             {
+                "phase_mode": "implement",
+                "report_paths": [],
                 "name": f"Phase {new_num}",
                 "prompt": "",
                 "verification_commands": [],
@@ -319,6 +358,7 @@ class PhaseEditor(ttk.LabelFrame):
     def set_plan_locked(self, locked: bool) -> None:
         self._plan_locked = locked
         state = "disabled" if locked else "normal"
+        self.ent_report_paths.configure(state=state)
         self.btn_add.configure(state=state)
         self.btn_rename.configure(state=state)
         self.btn_remove.configure(state=state)

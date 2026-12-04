@@ -81,11 +81,19 @@ class FileEditTools:
                         f"edits, or append_file to add content at the end. If a full rewrite is genuinely "
                         f"necessary, pass allow_full_rewrite=true with a brief rewrite_reason."
                     )
+                clean_reason = str(rewrite_reason or "").strip()
+                if not clean_reason:
+                    raise ValueError(
+                        f"LARGE_FILE_REWRITE_REASON_REQUIRED: allow_full_rewrite=true was passed for existing large "
+                        f"file '{rel_posix}' ({old_bytes} bytes / {old_lines} lines) without a non-empty "
+                        f"'rewrite_reason'. Provide a brief, specific rewrite_reason explaining why targeted edits "
+                        f"(multi_patch_file / patch_file / append_file) are not sufficient."
+                    )
                 h.events.emit(
                     EventType.LOG,
                     f"[LARGE-FILE REWRITE OVERRIDE] {rel_posix} ({old_bytes} B / {old_lines} lines) "
-                    f"via {source} | reason: {rewrite_reason or 'unspecified'}",
-                    data={"path": rel_posix, "source": source, "rewrite_reason": rewrite_reason},
+                    f"via {source} | reason: {clean_reason}",
+                    data={"path": rel_posix, "source": source, "rewrite_reason": clean_reason},
                     level="warning",
                 )
 

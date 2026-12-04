@@ -6,9 +6,11 @@ and post-flight token savings accounting.
 
 from __future__ import annotations
 
+import hashlib
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 import json
 import time
-from typing import Any, Dict, List, Tuple
 
 from lapo.core.multimodal import compact_viewed_image_messages
 from lapo.core.orchestrator_guards import is_terminal_log_read_path
@@ -25,6 +27,33 @@ _SUBSTANTIVE_WORK_TOOLS = (
     "run_terminal",
     "complete_phase",
 )
+
+
+def _resolve_read_probe_sha256(orch: Any, rel_path: str, tool_output: str) -> Optional[str]:
+    """Return current SHA-256 of a read_file target so file edits invalidate duplicate-probe detection."""
+    try:
+        parsed = json.loads(tool_output)
+        if isinstance(parsed, dict) and parsed.get("sha256"):
+            return str(parsed["sha256"])
+    except Exception:
+        pass
+    try:
+        tools = getattr(orch, "tools", None)
+        if tools is not None and hasattr(tools, "_resolve_workspace_path"):
+            target, _ = tools._resolve_workspace_path(rel_path)
+            if target.is_file():
+                return hashlib.sha256(target.read_bytes()).hexdigest()
+    except Exception:
+        pass
+    try:
+        ws = getattr(getattr(orch, "config", None), "workspace_dir", None)
+        if ws is not None:
+            candidate = Path(ws) / rel_path
+            if candidate.is_file():
+                return hashlib.sha256(candidate.read_bytes()).hexdigest()
+    except Exception:
+        pass
+    return None
 
 
 def handle_watchdog_interruption(
@@ -153,7 +182,10 @@ def handle_tool_turn(
                 if is_terminal_log_read_path(r_path):
                     terminal_log_reads += 1
                 else:
-                    probe_keys_this_turn.append(("read_file", r_path, fn_args.get("start_line"), fn_args.get("end_line")))
+                    file_sha = _resolve_read_probe_sha256(orch, r_path, tool_output)
+                    probe_keys_this_turn.append(
+                        ("read_file", r_path, fn_args.get("start_line"), fn_args.get("end_line"), file_sha)
+                    )
             elif fn_name == "search_text":
                 probe_keys_this_turn.append(("search_text", str(fn_args.get("path") or "."), str(fn_args.get("query") or "")))
             elif fn_name == "run_terminal":
@@ -203,12 +235,17 @@ def handle_tool_turn(
     substantive_edit = substantive_delete or any(orch._is_substantive_path(p) for p in turn_edited_paths)
     if substantive_edit:
         orch._last_passed_checks_fp = None
+        checks_passed = False
         checks_passed_idle = False
-    elif ran_terminal and checks_passed_idle and getattr(orch, '_last_passed_checks_fp', None):
+    elif ran_terminal and getattr(orch, "_last_passed_checks_fp", None):
         cur_fp = orch.verification_manager.compute_worktree_fingerprint()
         if cur_fp != orch._last_passed_checks_fp:
             orch._last_passed_checks_fp = None
+            checks_passed = False
             checks_passed_idle = False
+
+    if checks_passed:
+        file_edit_streak.clear()
     is_duplicate_probe = False
     if phase_mode == "audit" and probe_keys_this_turn:
         seen = getattr(orch, "_audit_seen_probes", None)

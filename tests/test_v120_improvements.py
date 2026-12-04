@@ -1,4 +1,4 @@
-﻿"""Tests for LAPO v1.2.0 field-tested fixes and guards."""
+"""Tests for LAPO v1.2.0 field-tested fixes and guards."""
 from __future__ import annotations
 import json
 import os
@@ -55,7 +55,7 @@ class TestV120Improvements(unittest.TestCase):
             stub_args = json.loads(sanitized["tool_calls"][0]["function"]["arguments"])
             stub_text = stub_args["content"]
             self.assertIn("ORCHESTRATOR COMPACTED", stub_text)
-            self.assertIn("Do NOT re-read to verify", stub_text)
+            self.assertIn("WRITE STATUS: PENDING", stub_text)
             self.assertIn("NEVER copy, echo, or imitate", stub_text)
             # Attempting to echo the stub back into write_file MUST be blocked
             blocked = json.loads(tools.execute("write_file", {"path": "app.py", "content": stub_text}))
@@ -184,12 +184,12 @@ class TestV120Improvements(unittest.TestCase):
             with TemporaryDirectory() as td:
                 ws = Path(td)
                 ps1 = ws / "utf8_test.ps1"
-                ps1.write_text('Write-Output "em-dash: — | farsi: سلام"\n', encoding="utf-8-sig")
+                ps1.write_text('Write-Output "em-dash: \u2014 | farsi: \u0641\u0627\u0631\u0633\u06cc"\n', encoding="utf-8-sig")
                 cmd = "powershell -NoProfile -ExecutionPolicy Bypass -File utf8_test.ps1"
                 _, _, _, tools = self._make_tools(ws, allowed_commands=[cmd])
                 out = json.loads(tools.execute("run_terminal", {"command": cmd}))
                 self.assertEqual(out["exit_code"], 0)
-                self.assertIn("—", out["stdout"])
-                self.assertIn("سلام", out["stdout"])
+                self.assertIn("em-dash: \u2014 | farsi: \u0641\u0627\u0631\u0633\u06cc", out["stdout"])
+                self.assertIn("em-dash: \u2014 | farsi: \u0641\u0627\u0631\u0633\u06cc", out["stdout"])
 if __name__ == "__main__":
     unittest.main()
