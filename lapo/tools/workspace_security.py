@@ -35,22 +35,18 @@ def is_inside_snapshot_backup_root(config: RuntimeConfig, resolved: Path) -> boo
 
 def check_no_symlink_escape(base: Path, candidate: Path) -> None:
     """Walk every ancestor from base to candidate and reject symlinks escaping base."""
-    base_resolved = base.resolve()
+    cur = base
     try:
         rel_parts = candidate.relative_to(base).parts
     except ValueError:
-        try:
-            rel_parts = candidate.relative_to(base_resolved).parts
-        except ValueError:
-            raise PermissionError("Path escapes allowed root directory.")
+        raise PermissionError("Path escapes allowed root directory.")
 
-    cur = base_resolved
     for part in rel_parts:
         cur = cur / part
         if cur.is_symlink():
             resolved_link = cur.resolve()
             try:
-                resolved_link.relative_to(base_resolved)
+                resolved_link.relative_to(base)
             except ValueError:
                 raise PermissionError(f"Symlink escape blocked: '{part}' points outside root.")
 
@@ -65,16 +61,15 @@ def resolve_workspace_path(
     if not raw or "\x00" in raw:
         raise PermissionError("Empty or invalid file path.")
 
-    root_resolved = workspace_root.resolve()
-    candidate = root_resolved / raw
+    candidate = workspace_root / raw
     resolved = candidate.resolve()
 
     try:
-        rel = resolved.relative_to(root_resolved)
+        rel = resolved.relative_to(workspace_root)
     except ValueError:
         raise PermissionError(f"Path traversal blocked: '{rel_path}' resolves outside workspace.")
 
-    check_no_symlink_escape(root_resolved, candidate)
+    check_no_symlink_escape(workspace_root, candidate)
 
     rel_posix = rel.as_posix()
     if rel_posix == ".":
@@ -108,16 +103,15 @@ def resolve_skills_path(
     if "\x00" in raw:
         raise PermissionError("Invalid skills path.")
 
-    root_resolved = skills_root.resolve()
-    candidate = root_resolved / raw
+    candidate = skills_root / raw
     resolved = candidate.resolve()
 
     try:
-        rel = resolved.relative_to(root_resolved)
+        rel = resolved.relative_to(skills_root)
     except ValueError:
         raise PermissionError(f"Skills path traversal blocked: '{rel_path}'.")
 
-    check_no_symlink_escape(root_resolved, candidate)
+    check_no_symlink_escape(skills_root, candidate)
 
     rel_posix = rel.as_posix()
     if rel_posix == "." and not allow_root:
@@ -137,8 +131,7 @@ def resolve_readonly_terminal_log(
     if not norm.startswith(".orchestrator/logs/terminal_"):
         return None
     logs_root = config.logs_dir.resolve()
-    root_resolved = workspace_root.resolve()
-    candidate = root_resolved / norm
+    candidate = workspace_root / norm
     resolved = candidate.resolve()
     try:
         rel_to_logs = resolved.relative_to(logs_root)
@@ -201,14 +194,13 @@ def snapshot_locked_files(
         entries = lock_manager.list_locks_dicts() or []
     except Exception:
         return snap
-    root_resolved = workspace_root.resolve()
     for item in entries:
         rel = str(item.get("path") or "").strip().replace("\\", "/")
         if not rel:
             continue
-        p = (root_resolved / rel).resolve()
+        p = (workspace_root / rel).resolve()
         try:
-            p.relative_to(root_resolved)
+            p.relative_to(workspace_root)
         except ValueError:
             continue
         if p.is_file():
