@@ -57,6 +57,12 @@ def resolve_workspace_path(
     rel_path: str,
     allow_root: bool = False,
 ) -> Tuple[Path, str]:
+    # Normalize the configured root first. On Windows, the same directory can
+    # be exposed through an 8.3 short name (for example, RUNNER~1) while
+    # Path.resolve() returns its long name. Comparing those different spellings
+    # with relative_to() incorrectly rejects valid paths.
+    workspace_root = Path(workspace_root).resolve()
+
     raw = (rel_path or "").strip()
     if not raw or "\x00" in raw:
         raise PermissionError("Empty or invalid file path.")
@@ -96,7 +102,14 @@ def resolve_skills_path(
     rel_path: str,
     allow_root: bool = False,
 ) -> Tuple[Path, str]:
-    if not skills_root or not skills_root.is_dir():
+    if not skills_root:
+        raise FileNotFoundError("No Skills directory is configured for this project.")
+
+    # Use one canonical spelling for both the allowed root and resolved target.
+    # This avoids false path-traversal failures on Windows when the original
+    # root uses an 8.3 short path and resolve() returns the long path.
+    skills_root = Path(skills_root).resolve()
+    if not skills_root.is_dir():
         raise FileNotFoundError("No Skills directory is configured for this project.")
 
     raw = (rel_path or ".").strip()
@@ -130,6 +143,9 @@ def resolve_readonly_terminal_log(
         norm = norm[2:]
     if not norm.startswith(".orchestrator/logs/terminal_"):
         return None
+
+    # Keep workspace_root in the same canonical form as resolved candidates.
+    workspace_root = Path(workspace_root).resolve()
     logs_root = config.logs_dir.resolve()
     candidate = workspace_root / norm
     resolved = candidate.resolve()
@@ -188,6 +204,8 @@ def snapshot_locked_files(
     lock_manager: Any,
 ) -> Dict[str, Tuple[Path, str, bytes]]:
     snap: Dict[str, Tuple[Path, str, bytes]] = {}
+    # Canonicalize the root before comparing it with each resolved locked path.
+    workspace_root = Path(workspace_root).resolve()
     if not hasattr(lock_manager, "list_locks_dicts"):
         return snap
     try:
