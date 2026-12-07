@@ -521,6 +521,252 @@ class TestV144HotRodMetricsAndTelemetry(unittest.TestCase):
                 self.assertNotIn("NEVER_SAVE_THIS_OUTPUT", blob)
                 self.assertNotIn('"windows":', blob)
                 self.assertNotIn('"experts":', blob)
+
+    def test_session_epoch_reset_marks_all_deltas_none(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = RuntimeConfig(workspace_dir=Path(tmp), model_name="qwen4-35b-a3b")
+            cfg.ensure_orchestrator_dirs()
+            ledger = UsageLedger(cfg)
+            ledger.mark_started(
+                detected_ctx=131072,
+                strata_metrics_snapshot={
+                    "totals": {
+                        "since": "epoch-1",
+                        "requests": 5,
+                        "prompt_tokens": 2000,
+                        "prompt_tokens_reused": 500,
+                        "output_tokens": 400,
+                        "decode_ms": 10000.0,
+                        "drafts_offered": 100,
+                        "drafts_accepted": 70,
+                        "ram_blobs": 20,
+                        "file_blobs": 5,
+                        "file_read_mb": 50.0,
+                    }
+                },
+            )
+            ledger.record_strata_metrics_end(
+                {
+                    "totals": {
+                        "since": "epoch-2",
+                        "requests": 2,
+                        "prompt_tokens": 600,
+                        "prompt_tokens_reused": 100,
+                        "output_tokens": 120,
+                        "decode_ms": 3000.0,
+                        "drafts_offered": 40,
+                        "drafts_accepted": 25,
+                        "ram_blobs": 4,
+                        "file_blobs": 1,
+                        "file_read_mb": 10.0,
+                    },
+                    "hardware": {"gpu_mem_used_bytes": 8_000_000_000},
+                }
+            )
+            delta = ledger.data["strata_telemetry_delta"]
+            self.assertEqual(delta["epoch_status"], "reset")
+            self.assertTrue(delta["epoch_reset"])
+            for k in (
+                "prompt_tokens",
+                "prompt_tokens_read",
+                "prompt_tokens_reused",
+                "prompt_reuse_pct",
+                "output_tokens",
+                "weighted_decode_tok_s",
+                "drafts_offered",
+                "drafts_accepted",
+                "draft_accept_pct",
+            ):
+                self.assertIsNone(delta[k], f"Expected {k} to be None on epoch reset")
+            et = ledger.data["strata_expert_tier"]
+            self.assertIsNone(et["ram_blobs_delta"])
+            self.assertIsNone(et["file_blobs_delta"])
+            self.assertIsNone(et["file_mb_delta"])
+            summary = ledger.build_inference_engine_summary()
+            self.assertEqual(summary["availability"], "partial")
+    def test_session_missing_epoch_marks_unknown_and_omits_deltas(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = RuntimeConfig(workspace_dir=Path(tmp), model_name="qwen4-35b-a3b")
+            cfg.ensure_orchestrator_dirs()
+            ledger = UsageLedger(cfg)
+            ledger.mark_started(
+                detected_ctx=131072,
+                strata_metrics_snapshot={
+                    "totals": {"requests": 1, "prompt_tokens": 500, "output_tokens": 100}
+                },
+            )
+            ledger.record_strata_metrics_end(
+                {
+                    "totals": {"requests": 4, "prompt_tokens": 1500, "output_tokens": 350},
+                    "hardware": {"gpu_mem_used_bytes": 9_000_000_000},
+                }
+            )
+            delta = ledger.data["strata_telemetry_delta"]
+            self.assertEqual(delta["epoch_status"], "unknown")
+            self.assertFalse(delta["epoch_reset"])
+            self.assertIsNone(delta["prompt_tokens"])
+            self.assertIsNone(delta["output_tokens"])
+            summary = ledger.build_inference_engine_summary()
+            self.assertEqual(summary["availability"], "partial")
+            self.assertTrue(any("epoch_status=unknown" in obs for obs in summary["observations"]))
+            plan = PhasePlan(
+                plan_id="p-unk",
+                workspace=tmp,
+                phases=[PhaseDefinition(id=1, name="P1", prompt="do")],
+                active_phase_id=1,
+            )
+            _jp, _mp, _rep, md_text = ledger.generate_final_reports(plan, [], [])
+            self.assertIn("epoch_status=unknown", md_text)
+    def test_session_missing_counter_baseline_returns_none_not_end_value(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = RuntimeConfig(workspace_dir=Path(tmp), model_name="qwen4-35b-a3b")
+            cfg.ensure_orchestrator_dirs()
+            ledger = UsageLedger(cfg)
+            ledger.mark_started(
+                detected_ctx=131072,
+                strata_metrics_snapshot={
+                    "totals": {"since": "epoch-1", "requests": 1, "prompt_tokens": 1000}
+                },
+            )
+            ledger.record_strata_metrics_end(
+                {
+                    "totals": {
+                        "since": "epoch-1",
+                        "requests": 3,
+                        "prompt_tokens": 2500,
+                        "output_tokens": 420,
+                    }
+                }
+            )
+            delta = ledger.data["strata_telemetry_delta"]
+            self.assertEqual(delta["epoch_status"], "matched")
+            self.assertEqual(delta["prompt_tokens"], 1500)
+            self.assertIsNone(delta["output_tokens"])
+    def test_session_partial_metrics_computes_present_and_keeps_missing_none(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = RuntimeConfig(workspace_dir=Path(tmp), model_name="qwen4-35b-a3b")
+            cfg.ensure_orchestrator_dirs()
+            ledger = UsageLedger(cfg)
+            ledger.mark_started(
+                detected_ctx=131072,
+                strata_metrics_snapshot={
+                    "totals": {
+                        "since": "epoch-1",
+                        "requests": 2,
+                        "prompt_tokens": 1000,
+                        "output_tokens": 200,
+                    }
+                },
+            )
+            ledger.record_strata_metrics_end(
+                {
+                    "totals": {
+                        "since": "epoch-1",
+                        "requests": 5,
+                        "prompt_tokens": 3500,
+                    },
+                    "hardware": {"gpu_mem_used_bytes": 9_000_000_000},
+                }
+            )
+            delta = ledger.data["strata_telemetry_delta"]
+            self.assertEqual(delta["epoch_status"], "matched")
+            self.assertEqual(delta["prompt_tokens"], 2500)
+            self.assertIsNone(delta["output_tokens"])
+            self.assertEqual(ledger.build_inference_engine_summary()["availability"], "partial")
+    def test_session_legitimate_zero_counter_delta_preserved(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = RuntimeConfig(workspace_dir=Path(tmp), model_name="qwen4-35b-a3b")
+            cfg.ensure_orchestrator_dirs()
+            ledger = UsageLedger(cfg)
+            ledger.mark_started(
+                detected_ctx=131072,
+                strata_metrics_snapshot={
+                    "totals": {
+                        "since": "epoch-1",
+                        "requests": 0,
+                        "prompt_tokens": 0,
+                        "prompt_tokens_reused": 0,
+                        "output_tokens": 0,
+                        "file_read_mb": 0.0,
+                    }
+                },
+            )
+            ledger.record_strata_metrics_end(
+                {
+                    "totals": {
+                        "since": "epoch-1",
+                        "requests": 0,
+                        "prompt_tokens": 0,
+                        "prompt_tokens_reused": 0,
+                        "output_tokens": 0,
+                        "file_read_mb": 0.0,
+                    }
+                }
+            )
+            delta = ledger.data["strata_telemetry_delta"]
+            self.assertEqual(delta["epoch_status"], "matched")
+            self.assertEqual(delta["prompt_tokens"], 0)
+            self.assertEqual(delta["prompt_tokens_reused"], 0)
+            self.assertEqual(delta["prompt_tokens_read"], 0)
+            self.assertEqual(delta["output_tokens"], 0)
+            self.assertEqual(ledger.data["strata_expert_tier"]["file_mb_delta"], 0.0)
+    def test_session_zero_hit_rate_preserved_in_final_report(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = RuntimeConfig(workspace_dir=Path(tmp), model_name="qwen4-35b-a3b")
+            cfg.ensure_orchestrator_dirs()
+            ledger = UsageLedger(cfg)
+            ledger.mark_started(
+                detected_ctx=131072,
+                strata_metrics_snapshot={
+                    "totals": {"since": "epoch-1", "requests": 1, "prompt_tokens": 100, "output_tokens": 20}
+                },
+            )
+            ledger.record_strata_metrics_end(
+                {
+                    "totals": {"since": "epoch-1", "requests": 2, "prompt_tokens": 300, "output_tokens": 80},
+                    "requests": [{"hit_rate": 0.0}],
+                    "residency": {"hit_rate": 0.75},
+                    "hardware": {"gpu_mem_used_bytes": 8_000_000_000},
+                }
+            )
+            self.assertEqual(ledger.data["strata_expert_tier"]["hit_rate"], 0.0)
+            plan = PhasePlan(
+                plan_id="p-hr0",
+                workspace=tmp,
+                phases=[PhaseDefinition(id=1, name="P1", prompt="do")],
+                active_phase_id=1,
+            )
+            _jp, _mp, report_obj, _md = ledger.generate_final_reports(plan, [], [])
+            self.assertEqual(report_obj["expert_tier_activity"]["hit_rate"], 0.0)
+            self.assertEqual(report_obj["inference_engine_summary"]["expert_cache"]["hit_rate"], 0.0)
+    def test_session_expert_count_normalized_from_experts_total(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = RuntimeConfig(workspace_dir=Path(tmp), model_name="qwen4-35b-a3b")
+            cfg.ensure_orchestrator_dirs()
+            ledger = UsageLedger(cfg)
+            ledger.mark_started(
+                detected_ctx=131072,
+                strata_metrics_snapshot={
+                    "totals": {"since": "epoch-1", "requests": 1, "prompt_tokens": 100, "output_tokens": 10}
+                },
+            )
+            ledger.record_strata_metrics_end(
+                {
+                    "engine": {"experts_total": 128, "expert_slots": 64, "drafting": "mtp", "kv_type": "int8"},
+                    "totals": {"since": "epoch-1", "requests": 2, "prompt_tokens": 500, "output_tokens": 90},
+                }
+            )
+            self.assertEqual(ledger.data["strata_expert_tier"]["experts_total"], 128)
+            plan = PhasePlan(
+                plan_id="p-exp",
+                workspace=tmp,
+                phases=[PhaseDefinition(id=1, name="P1", prompt="do")],
+                active_phase_id=1,
+            )
+            _jp, _mp, report_obj, _md = ledger.generate_final_reports(plan, [], [])
+            self.assertEqual(report_obj["expert_tier_activity"]["experts_total"], 128)
+            self.assertEqual(report_obj["inference_engine_summary"]["expert_cache"]["experts_total"], 128)
+
 class TestV144ModelScan(unittest.TestCase):
     """STR-06 optional read-only `strata scan` diagnostics."""
     def test_parse_single_json_and_jsonl_paths(self) -> None:

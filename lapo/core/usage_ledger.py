@@ -5,6 +5,7 @@ and final JSON + Markdown report generation.
 
 from __future__ import annotations
 
+import math
 import logging
 import time
 from pathlib import Path
@@ -121,8 +122,9 @@ class UsageLedger:
         if isinstance(runtime_capabilities, dict) and runtime_capabilities:
             self.data["runtime_capabilities"] = dict(runtime_capabilities)
         if isinstance(strata_metrics_snapshot, dict) and self.data.get("strata_metrics_start") is None:
-            totals = strata_metrics_snapshot.get("totals")
-            if isinstance(totals, dict):
+            norm_start = normalize_strata_metrics(strata_metrics_snapshot)
+            totals = norm_start.get("totals") if isinstance(norm_start, dict) else None
+            if isinstance(totals, dict) and totals:
                 self.data["strata_metrics_start"] = dict(totals)
         self.save()
 
@@ -230,18 +232,51 @@ class UsageLedger:
             self.save()
 
     @staticmethod
-    def _counter_delta_opt(end_d: Dict[str, Any], base_d: Dict[str, Any], key: str, as_float: bool = False) -> Optional[Any]:
-        if key not in end_d or end_d.get(key) is None:
+    def _counter_delta_opt(
+        end_d: Dict[str, Any],
+        base_d: Dict[str, Any],
+        key: str,
+        as_float: bool = False,
+    ) -> Optional[Any]:
+        """
+        Return a counter delta only when both baseline and end values exist
+        and are valid. Missing baselines must never be treated as zero.
+        Counter regressions are invalid and must not be clamped to zero.
+        """
+        if key not in end_d or key not in base_d:
+            return None
+        end_raw = end_d.get(key)
+        base_raw = base_d.get(key)
+        if (
+            end_raw is None
+            or base_raw is None
+            or isinstance(end_raw, bool)
+            or isinstance(base_raw, bool)
+        ):
             return None
         try:
-            end_val = float(end_d[key]) if as_float else int(end_d[key])
-            base_raw = base_d.get(key)
-            base_val = (float(base_raw) if as_float else int(base_raw)) if base_raw is not None else (0.0 if as_float else 0)
-            diff = max(0.0 if as_float else 0, end_val - base_val)
-            return round(diff, 3) if as_float else int(diff)
+            if as_float:
+                end_val = float(end_raw)
+                base_val = float(base_raw)
+                if not math.isfinite(end_val) or not math.isfinite(base_val):
+                    return None
+                diff = end_val - base_val
+                if diff < 0.0:
+                    return None
+                return round(diff, 3)
+            else:
+                if isinstance(end_raw, float) and not end_raw.is_integer():
+                    return None
+                if isinstance(base_raw, float) and not base_raw.is_integer():
+                    return None
+                end_val = int(end_raw)
+                base_val = int(base_raw)
+                diff = end_val - base_val
+                if diff < 0:
+                    return None
+                return int(diff)
         except (TypeError, ValueError):
             return None
-
     @staticmethod
     def _gauge_opt(src: Dict[str, Any], key: str) -> Optional[float]:
         if key not in src or src.get(key) is None:
@@ -449,76 +484,133 @@ class UsageLedger:
         norm_end = normalize_strata_metrics(strata_metrics_snapshot)
         if norm_end is not None:
             self.data["normalized_metrics_end"] = norm_end
-        end_t = strata_metrics_snapshot.get("totals")
-        if isinstance(end_t, dict):
+        end_t = (norm_end.get("totals") or {}) if isinstance(norm_end, dict) else {}
+        if isinstance(end_t, dict) and end_t:
             self.data["strata_metrics_end"] = dict(end_t)
-            start_t = self.data.get("strata_metrics_start") or {}
-            if not isinstance(start_t, dict):
+            raw_start_t = self.data.get("strata_metrics_start")
+            if isinstance(raw_start_t, dict) and raw_start_t:
+                norm_start = normalize_strata_metrics({"totals": raw_start_t})
+                start_t = (norm_start.get("totals") or {}) if isinstance(norm_start, dict) else {}
+            else:
                 start_t = {}
-            s_req = self._opt_int(start_t, "requests") or 0
-            e_req = self._opt_int(end_t, "requests") or 0
-            same_epoch = (start_t.get("since") == end_t.get("since")) and (e_req >= s_req)
-            base = start_t if same_epoch else {}
-            e_prompt = self._opt_int(end_t, "prompt_tokens") or 0
-            b_prompt = self._opt_int(base, "prompt_tokens") or 0
-            e_reused = self._opt_int(end_t, "reused", "prompt_tokens_reused", "reused_tokens") or 0
-            b_reused = self._opt_int(base, "reused", "prompt_tokens_reused", "reused_tokens") or 0
-            e_out = self._opt_int(end_t, "output_tokens", "completion_tokens") or 0
-            b_out = self._opt_int(base, "output_tokens", "completion_tokens") or 0
-            e_dec_ms = self._opt_num(end_t, "decode_ms") or 0.0
-            b_dec_ms = self._opt_num(base, "decode_ms") or 0.0
-            e_off = self._opt_int(end_t, "drafts_offered") or 0
-            b_off = self._opt_int(base, "drafts_offered") or 0
-            e_acc = self._opt_int(end_t, "drafts_accepted") or 0
-            b_acc = self._opt_int(base, "drafts_accepted") or 0
-            d_prompt = max(0, e_prompt - b_prompt)
-            d_reused = max(0, e_reused - b_reused)
-            d_read = max(0, d_prompt - d_reused)
-            d_out = max(0, e_out - b_out)
-            d_dec_ms = max(0.0, e_dec_ms - b_dec_ms)
-            d_off = max(0, e_off - b_off)
-            d_acc = max(0, e_acc - b_acc)
-            self.data["drafts_offered"] = d_off
-            self.data["drafts_accepted"] = d_acc
+            s_since = start_t.get("since")
+            e_since = end_t.get("since")
+            if not start_t or s_since is None or e_since is None:
+                epoch_status = "unknown"
+            elif s_since != e_since:
+                epoch_status = "reset"
+            else:
+                regressed = False
+                for ck in (
+                    "requests",
+                    "prompt_tokens",
+                    "prompt_tokens_reused",
+                    "output_tokens",
+                    "prompt_ms",
+                    "decode_ms",
+                    "drafts_offered",
+                    "drafts_accepted",
+                    "file_read_mb",
+                    "ram_blobs",
+                    "file_blobs",
+                ):
+                    sv = start_t.get(ck)
+                    ev = end_t.get(ck)
+                    if (
+                        sv is not None
+                        and ev is not None
+                        and not isinstance(sv, bool)
+                        and not isinstance(ev, bool)
+                    ):
+                        try:
+                            s_num = float(sv)
+                            e_num = float(ev)
+                            if math.isfinite(s_num) and math.isfinite(e_num) and e_num < s_num:
+                                regressed = True
+                                break
+                        except (TypeError, ValueError):
+                            pass
+                epoch_status = "reset" if regressed else "matched"
+            epoch_reset = epoch_status == "reset"
+            if epoch_status == "matched":
+                d_prompt = self._counter_delta_opt(end_t, start_t, "prompt_tokens")
+                d_reused = self._counter_delta_opt(end_t, start_t, "prompt_tokens_reused")
+                d_read = (
+                    max(0, d_prompt - d_reused)
+                    if (d_prompt is not None and d_reused is not None)
+                    else None
+                )
+                d_out = self._counter_delta_opt(end_t, start_t, "output_tokens")
+                d_dec_ms = self._counter_delta_opt(end_t, start_t, "decode_ms", as_float=True)
+                d_off = self._counter_delta_opt(end_t, start_t, "drafts_offered")
+                d_acc = self._counter_delta_opt(end_t, start_t, "drafts_accepted")
+                ram_blobs_delta = self._counter_delta_opt(end_t, start_t, "ram_blobs")
+                file_blobs_delta = self._counter_delta_opt(end_t, start_t, "file_blobs")
+                file_mb_delta = self._counter_delta_opt(end_t, start_t, "file_read_mb", as_float=True)
+            else:
+                d_prompt = None
+                d_reused = None
+                d_read = None
+                d_out = None
+                d_dec_ms = None
+                d_off = None
+                d_acc = None
+                ram_blobs_delta = None
+                file_blobs_delta = None
+                file_mb_delta = None
+            if d_off is not None:
+                self.data["drafts_offered"] = d_off
+            if d_acc is not None:
+                self.data["drafts_accepted"] = d_acc
             self.data["strata_telemetry_delta"] = {
-                "epoch_reset": not same_epoch and bool(start_t),
+                "epoch_status": epoch_status,
+                "epoch_reset": epoch_reset,
                 "prompt_tokens": d_prompt,
                 "prompt_tokens_read": d_read,
                 "prompt_tokens_reused": d_reused,
-                "prompt_reuse_pct": round((d_reused / float(d_prompt)) * 100.0, 2) if d_prompt > 0 else None,
+                "prompt_reuse_pct": (
+                    round((d_reused / float(d_prompt)) * 100.0, 2)
+                    if (d_prompt is not None and d_reused is not None and d_prompt > 0)
+                    else None
+                ),
                 "output_tokens": d_out,
-                "weighted_decode_tok_s": round(d_out / (d_dec_ms / 1000.0), 2) if d_dec_ms > 0 else None,
+                "weighted_decode_tok_s": (
+                    round(d_out / (d_dec_ms / 1000.0), 2)
+                    if (d_out is not None and d_dec_ms is not None and d_dec_ms > 0.0)
+                    else None
+                ),
                 "drafts_offered": d_off,
                 "drafts_accepted": d_acc,
-                "draft_accept_pct": round((d_acc / float(d_off)) * 100.0, 2) if d_off > 0 else None,
+                "draft_accept_pct": (
+                    round((d_acc / float(d_off)) * 100.0, 2)
+                    if (d_off is not None and d_acc is not None and d_off > 0)
+                    else None
+                ),
             }
-            eng = strata_metrics_snapshot.get("engine") if isinstance(strata_metrics_snapshot.get("engine"), dict) else {}
-            file_mb_delta = self._counter_delta_opt(end_t, base, "file_mb", as_float=True)
-            if file_mb_delta is None:
-                file_mb_delta = self._counter_delta_opt(end_t, base, "file_read_mb", as_float=True)
-            if file_mb_delta is None:
-                file_mb_delta = self._counter_delta_opt(end_t, base, "ssd_read_mb", as_float=True)
+            eng = (norm_end.get("engine") or {}) if isinstance(norm_end, dict) else {}
             norm_res = (norm_end.get("residency_summary") or {}) if isinstance(norm_end, dict) else {}
             norm_req = (norm_end.get("request_summary") or {}) if isinstance(norm_end, dict) else {}
             hit_rate = self._gauge_opt(end_t, "hit_rate")
             if hit_rate is None:
-                hit_rate = self._opt_num(norm_req, "latest_hit_rate", "hit_rate") or self._opt_num(norm_res, "hit_rate")
+                hit_rate = self._opt_num(norm_req, "latest_hit_rate", "hit_rate")
+            if hit_rate is None:
+                hit_rate = self._opt_num(norm_res, "hit_rate")
             pcie_share = self._gauge_opt(end_t, "pcie_share")
             if pcie_share is None:
                 pcie_share = self._opt_num(norm_res, "pcie_share")
             self.data["strata_expert_tier"] = {
                 "expert_slots": eng.get("expert_slots"),
-                "experts_total": eng.get("experts"),
-                "expert_cache_mib": eng.get("expert_cache_mib") if "expert_cache_mib" in eng else eng.get("cache_mb"),
-                "drafting": eng.get("drafting") if "drafting" in eng else eng.get("drafter"),
-                "kv_quant": eng.get("kv") if "kv" in eng else eng.get("kv_type"),
-                "ram_blobs_delta": self._counter_delta_opt(end_t, base, "ram_blobs"),
-                "file_blobs_delta": self._counter_delta_opt(end_t, base, "file_blobs"),
+                "experts_total": eng.get("experts_total"),
+                "expert_cache_mib": eng.get("expert_cache_mib"),
+                "drafting": eng.get("drafting"),
+                "kv_quant": eng.get("kv_type"),
+                "ram_blobs_delta": ram_blobs_delta,
+                "file_blobs_delta": file_blobs_delta,
                 "file_mb_delta": file_mb_delta,
                 "hit_rate": round(hit_rate, 4) if hit_rate is not None else None,
                 "pcie_share": round(pcie_share, 4) if pcie_share is not None else None,
             }
-            if d_prompt > 0:
+            if d_prompt is not None and d_prompt > 0 and d_read is not None and d_reused is not None:
                 self.data["prompt_tokens_read"] = d_read
                 self.data["prompt_tokens_reused"] = d_reused
         cc = strata_metrics_snapshot.get("conversation_cache")
@@ -566,10 +658,25 @@ class UsageLedger:
         live_norm = norm.get("live") if isinstance(norm.get("live"), dict) else {}
         res_norm = norm.get("residency_summary") if isinstance(norm.get("residency_summary"), dict) else {}
         tl_norm = norm.get("timeline_summary") if isinstance(norm.get("timeline_summary"), dict) else {}
+        epoch_status = delta.get("epoch_status") if isinstance(delta, dict) else None
+        has_core_deltas = bool(
+            isinstance(delta, dict)
+            and (epoch_status in ("matched", None))
+            and not delta.get("epoch_reset")
+            and delta.get("prompt_tokens") is not None
+            and delta.get("output_tokens") is not None
+        )
+        has_hw = bool(
+            isinstance(hw, dict)
+            and any(
+                hw.get(k) is not None
+                for k in ("gpu_mem_used_bytes", "gpu_util_pct", "ram_used_bytes", "gpu_name", "cpu_name")
+            )
+        )
         has_any = bool(delta or expert or cc or hw or norm)
         if not has_any:
             availability = "unavailable"
-        elif delta and hw:
+        elif has_core_deltas and has_hw:
             availability = "complete"
         else:
             availability = "partial"
@@ -577,8 +684,16 @@ class UsageLedger:
         if not has_any:
             observations.append("Engine `/metrics` telemetry was unavailable during this session (not zero usage).")
         else:
-            if hw is None:
+            if not has_hw:
                 observations.append("Hardware telemetry was unavailable from `/metrics` (missing does not imply zero usage).")
+            if delta and (epoch_status == "reset" or delta.get("epoch_reset")):
+                observations.append(
+                    "Observed an engine metrics epoch reset (`since` changed or counters regressed); session counter deltas were marked unavailable."
+                )
+            elif delta and epoch_status == "unknown":
+                observations.append(
+                    "Engine metrics epoch (`since`) was missing in the start or end snapshot (epoch_status=unknown); session counter deltas could not be reliably computed."
+                )
             if delta and delta.get("prompt_reuse_pct") is not None and float(delta["prompt_reuse_pct"]) >= 40.0:
                 observations.append(
                     f"Observed {delta['prompt_reuse_pct']}% prompt reuse, which correlates with effective prefix/conversation cache reuse."
@@ -589,8 +704,6 @@ class UsageLedger:
                 observations.append(
                     f"High storage read activity ({file_mb} MB) alongside {dec_tok_s} tok/s decode may indicate possible storage/PCIe pressure."
                 )
-            if delta and delta.get("epoch_reset"):
-                observations.append("Observed an engine metrics epoch reset (`since` changed); counter deltas reflect post-reset activity only.")
         observed_runtime = {
             "drafting": eng_norm.get("drafting") if "drafting" in eng_norm else (expert.get("drafting") if isinstance(expert, dict) else None),
             "loop": eng_norm.get("loop") if "loop" in eng_norm else eng_norm.get("loop_enabled"),
@@ -601,6 +714,7 @@ class UsageLedger:
         return {
             "telemetry_source": "strata_metrics" if has_any else "unavailable",
             "availability": availability,
+            "epoch_status": epoch_status,
             "engine_family": eng_norm.get("engine_family") or caps.get("engine_family") or "unknown",
             "engine_version": self.data.get("engine_version") or eng_norm.get("engine_version"),
             "model_id": caps.get("model_id") or self.data.get("active_model"),
@@ -614,6 +728,7 @@ class UsageLedger:
                 "draft_accept_pct": delta.get("draft_accept_pct") if delta else None,
             },
             "expert_cache": {
+                "experts_total": expert.get("experts_total") if expert else None,
                 "hit_rate": expert.get("hit_rate") if expert else None,
                 "pcie_share": expert.get("pcie_share") if expert else None,
                 "file_read_mb_delta": expert.get("file_mb_delta") if expert else None,

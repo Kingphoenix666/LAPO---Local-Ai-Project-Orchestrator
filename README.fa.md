@@ -4,7 +4,7 @@
 
 <p align="center"><strong>ارکستراتور خودکار و فازبندی‌شده برای اجرای پروژه‌های واقعی روی مدل‌های محلی سازگار با OpenAI API</strong></p>
 
-<p align="center"><a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.4"><img src="https://img.shields.io/badge/Release-v1.4.4-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-173%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#شروع-سریع"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-0F766E?style=flat-square" alt="Interface" /></a></p>
+<p align="center"><a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.5"><img src="https://img.shields.io/badge/Release-v1.4.5-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-180%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#شروع-سریع"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-0F766E?style=flat-square" alt="Interface" /></a></p>
 
 <p align="center"><a href="README.md"><strong>English</strong></a> &nbsp;|&nbsp; <strong>فارسی</strong> &nbsp;|&nbsp; <a href="CHANGELOG.md"><strong>تاریخچه تغییرات (Changelog)</strong></a></p>
 
@@ -34,6 +34,10 @@
 
 ---
 
+## تغییرات نسخه v1.4.5
+- **دقت محاسبات تله‌متری و ایمنی کانترهای ناموجود:** بازنویسی `_counter_delta_opt` به‌طوری که نبودن مقدار پایه هرگز به `0` تبدیل نشود و کاهش کانتر به `0` محدود نگردد، ضمن حفظ دلتای معتبر `0 -> 0` و تفکیک نبودن هر کانتر از سایر کانترها.
+- **مدیریت دقیق Epoch (`matched` / `reset` / `unknown`):** نرمال‌سازی `strata_metrics_start`، جلوگیری از تطابق کاذب `None == None` هنگام نبودن `since` و جلوگیری از محاسبهٔ دلتا پس از ریست با پایهٔ خالی.
+- **گزارش دقیق وضعیت تله‌متری و حفظ `hit_rate = 0.0`:** حفظ مقدار معتبر `0.0` برای `hit_rate` و خواندن `experts_total` نرمال‌شده در گزارش نهایی، اعلام وضعیت `complete` فقط در صورت وجود دلتاهای اصلی و دادهٔ سخت‌افزاری، و ثبت هشدار شفاف در گزارش برای حالت `epoch_status=unknown`.
 ## تغییرات نسخه v1.4.4
 - **بازرسی قابلیت‌محور Strata و آمادگی Qwen4:** تشخیص سه‌حالتهٔ قابلیت‌های زمان اجرا (`supported` / `unsupported` / `unknown`) با ثبت منبع هر ادعا، گزارش تفکیک‌شدهٔ نسخهٔ اجزا (`app`، `control`، `engine`، `service`)، تطبیق دقیق مدل انتخاب‌شده و بررسی آمادگی واقعی API برای Qwen4 بدون هاردکد کردن سقف کانتکست.
 - **کنترل‌های اختیاری استدلال در سطح پروژه و هر فاز:** پشتیبانی اعتبارسنجی‌شده و گیت‌شدهٔ `reasoning_effort` و `reasoning_budget_tokens` (حفظ صریح `0` و عدم ارسال `inherit`) در تنظیمات پروژه، ویرایشگر فازها، رابط گرافیکی و CLI (`--reasoning-effort` و `--reasoning-budget-tokens`).
@@ -62,7 +66,7 @@ pip install -e .
 
 <div dir="rtl">
 
-یا فایل `.whl` آماده را مستقیماً از بخش [GitHub Releases](https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.4) دریافت و نصب کنید.
+یا فایل `.whl` آماده را مستقیماً از بخش [GitHub Releases](https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.5) دریافت و نصب کنید.
 
 ### ۲. اجرای LAPO
 

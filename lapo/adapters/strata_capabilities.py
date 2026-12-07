@@ -492,6 +492,7 @@ def normalize_strata_metrics(
             ("kv_type", "kv_type"),
             ("kv", "kv_type"),
             ("expert_slots", "expert_slots"),
+            ("experts_total", "experts_total"),
             ("experts", "experts_total"),
             ("resident_experts", "resident_experts"),
             ("expert_cache_mib", "expert_cache_mib"),

@@ -4,7 +4,7 @@
 
 <p align="center"><strong>Long-horizon, phase-gated autonomous coding orchestrator for local OpenAI-compatible LLMs</strong></p>
 
-<p align="center"><a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.4"><img src="https://img.shields.io/badge/Release-v1.4.4-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-173%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-0F766E?style=flat-square" alt="Interface" /></a></p>
+<p align="center"><a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.5"><img src="https://img.shields.io/badge/Release-v1.4.5-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-180%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-0F766E?style=flat-square" alt="Interface" /></a></p>
 
 <p align="center"><strong>English</strong> &nbsp;|&nbsp; <a href="README.fa.md"><strong>فارسی (Persian)</strong></a> &nbsp;|&nbsp; <a href="CHANGELOG.md"><strong>Changelog</strong></a></p>
 
@@ -32,6 +32,10 @@ Instead of letting a local model overwrite large files, drift out of context, or
 
 ---
 
+## What's New in v1.4.5
+- **Telemetry Correctness & Missing-Counter Safety:** `_counter_delta_opt` never treats missing baselines as `0` and never clamps counter regressions to `0`, while preserving legitimate `0 -> 0` deltas and keeping single missing counters isolated.
+- **Explicit Epoch Handling (`matched` / `reset` / `unknown`):** Normalized `strata_metrics_start` snapshots, prevented `None == None` false epoch matches when `since` is absent, and ensured resets never compute deltas against an empty baseline.
+- **Accurate Report Status & Zero Hit-Rate Preservation:** Preserved `0.0` `hit_rate` values and normalized `experts_total` in final reports, restricted `availability="complete"` to verified core deltas + hardware telemetry, and added clear observations for `epoch_status=unknown`.
 ## What's New in v1.4.4
 - **Capability-Driven Strata Inspection & Qwen4 Readiness:** Tri-state runtime capability detection (`supported` / `unsupported` / `unknown`) with explicit metadata sources, separate `app`/`control`/`engine`/`service` version reporting, exact-model matching, and Qwen4 OpenAI-API readiness checks without hard-coded context caps.
 - **Optional Global & Per-Phase Reasoning Controls:** Validated, capability-gated `reasoning_effort` and `reasoning_budget_tokens` (`0` preserved explicitly, `inherit` omitted) across `RuntimeConfig`, `PhaseDefinition`, Desktop GUI, and CLI (`--reasoning-effort`, `--reasoning-budget-tokens`).
@@ -56,7 +60,7 @@ cd LAPO---Local-Ai-Project-Orchestrator
 pip install -e .
 ```
 
-Or install a prebuilt `.whl` directly from [GitHub Releases](https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.4).
+Or install a prebuilt `.whl` directly from [GitHub Releases](https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.5).
 
 ### 2. Launch LAPO
 

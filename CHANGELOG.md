@@ -2,6 +2,18 @@
 All notable changes to **LAPO (Local AI Project Orchestrator)** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ---
+## [1.4.5] - 2026-12-07
+### Fixed
+- **Strict Counter Delta & Missing-Baseline Safety (`lapo/core/usage_ledger.py`):** Rewrote `_counter_delta_opt` so missing baselines, `bool` values, non-finite floats, and counter regressions always return `None` instead of silently substituting `0` or clamping negative deltas, while preserving legitimate `0 -> 0` deltas.
+- **Explicit Session Epoch Classification (`matched` / `reset` / `unknown`):** Normalized `strata_metrics_start` in `mark_started` and updated `record_strata_metrics_end` so missing `since` timestamps classify as `epoch_status="unknown"` (preventing `None == None` false matches), epoch resets or counter regressions invalidate all session counter deltas rather than computing against an empty `{}` baseline, and per-counter missing baselines only nullify that counter.
+- **Zero Hit-Rate & Expert Count Normalization (`lapo/core/usage_ledger.py`, `lapo/adapters/strata_capabilities.py`):** Replaced falsy `or` fallbacks with explicit `is None` checks so valid `0.0` `hit_rate` values survive into final reports, and read `experts_total` consistently from normalized engine metadata.
+- **Accurate Final Report Telemetry Availability (`build_inference_engine_summary`):** Restricted `availability="complete"` to sessions with matched core deltas (`prompt_tokens` and `output_tokens`) plus hardware telemetry, and added an explicit Markdown/JSON observation whenever `epoch_status == "unknown"`.
+- **GitHub Actions Smoke-Test Version Check (`.github/workflows/ci.yml`):** Synchronized CI smoke-test version check with `1.4.5`.
+### Added
+- **Telemetry Correctness Regression Tests (`tests/test_v144_strata_and_hotrod.py`):** Added 7 new tests covering session epoch resets, missing `since` (`unknown`), missing counter baselines, partial metrics, legitimate zero deltas, preserved `0.0` hit-rate, and `experts_total` normalization (180 passed).
+### Changed
+- **Version & Documentation Sync:** Synchronized package metadata, CI workflow, SVG banner, and English/Persian READMEs to `1.4.5`.
+---
 ## [1.4.4] - 2026-12-07
 ### Added
 - **Capability-Driven Strata Runtime Inspection (`lapo/adapters/strata_capabilities.py`, `lapo/adapters/strata_adapter.py`):** Added normalized tri-state (`supported` / `unsupported` / `unknown`) capability detection with explicit per-claim sources, separate component version reporting (`app`, `control`, `engine`, `service`), exact-model matching without first-model capability leakage, and Qwen4 serving/API readiness checks without hard-coding context ceilings or duplicating upstream `LOOP_READY` tables.
