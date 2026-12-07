@@ -31,7 +31,21 @@ from lapo.events import EventBus, EventType
 VISION_AVAILABLE = "available"
 VISION_UNAVAILABLE = "unavailable"
 VISION_UNKNOWN = "unknown"
-from lapo.models import ModelAvailability, ModelInfo
+from lapo.adapters.strata_capabilities import (
+    inspect_runtime_capabilities,
+    normalize_strata_metrics,
+    parse_strata_scan_output,
+)
+from lapo.models import (
+    CAPABILITY_SUPPORTED,
+    CAPABILITY_UNKNOWN,
+    CAPABILITY_UNSUPPORTED,
+    ModelAvailability,
+    ModelInfo,
+    RuntimeCapabilities,
+    normalize_reasoning_budget_tokens,
+    normalize_reasoning_effort,
+)
 
 
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
@@ -216,6 +230,8 @@ class ServerInspection:
     component_versions: Dict[str, Optional[str]] = field(default_factory=dict)
     vision_capability: str = VISION_UNKNOWN
     vision_source: Optional[str] = None
+    capabilities: RuntimeCapabilities = field(default_factory=RuntimeCapabilities)
+    api_ready: bool = False
 
 
 @dataclass
@@ -247,6 +263,8 @@ class StrataAdapter:
         self._proxies, self.api_route_summary = self._resolve_request_proxies()
         self.vision_capability: str = VISION_UNKNOWN
         self.vision_source: Optional[str] = None
+        self.capabilities: RuntimeCapabilities = RuntimeCapabilities()
+        self.last_normalized_metrics: Optional[Dict[str, Any]] = None
 
     def _resolve_request_proxies(self) -> Tuple[Optional[Dict[str, Optional[str]]], str]:
         """
@@ -285,9 +303,10 @@ class StrataAdapter:
 
     def _safe_get_json(self, url: str, timeout: float = 8.0) -> Optional[Any]:
         try:
+            hdrs = {**self._headers, "Accept": "application/json"}
             resp = requests.get(
                 url,
-                headers=self._headers,
+                headers=hdrs,
                 proxies=self._proxies,
                 timeout=timeout,
             )
@@ -700,27 +719,70 @@ class StrataAdapter:
 
         _, tok_exact = self.count_tokens("hello")
 
+        cli_bin = _resolve_cli_binary("strata")
         cli_versions = self._query_strata_cli_versions()
         component_versions: Dict[str, Optional[str]] = {
             "app": cli_versions.get("app"),
             "control": cli_versions.get("control"),
             "engine": engine_version,
+            "service": str(status_obj.get("service")) if isinstance(status_obj, dict) and status_obj.get("service") else None,
         }
-        if isinstance(status_obj, dict) and status_obj.get("service"):
-            component_versions["service"] = str(status_obj.get("service"))
-
+        if isinstance(status_obj, dict):
+            if status_obj.get("engine_family"):
+                component_versions["engine_family"] = str(status_obj.get("engine_family"))
+            if status_obj.get("engine_build"):
+                component_versions["engine_build"] = str(status_obj.get("engine_build"))
+        metrics_checked = False
+        raw_metrics: Optional[Dict[str, Any]] = None
+        if reachable and getattr(self.config, "strata_telemetry_enabled", True):
+            metrics_checked = True
+            raw_metrics = self.fetch_strata_metrics()
+            if raw_metrics is not None:
+                norm_m = normalize_strata_metrics(raw_metrics)
+                self.last_normalized_metrics = norm_m
+                if norm_m is not None:
+                    metadata["normalized_metrics"] = norm_m
+        # Strictly exact-selected-model object (never leak first-model capabilities to a different configured model)
+        exact_model_obj: Optional[Dict[str, Any]] = None
+        if configured_model:
+            exact_model_obj = api_map.get(configured_model)
+        elif len(api_map) == 1:
+            exact_model_obj = next(iter(api_map.values()))
+        installed_map = self._query_strata_cli_installed_models() if (cli_bin and not api_ok) else {}
+        installed_model_obj = installed_map.get(configured_model) if configured_model else None
+        caps, api_ready, api_unavailable_reason = inspect_runtime_capabilities(
+            model_id=probe_model_id,
+            api_ok=api_ok,
+            model_obj=exact_model_obj,
+            props=props_for_vision,
+            model_props=metadata.get("model_props") if isinstance(metadata.get("model_props"), dict) else None,
+            status=status_obj,
+            metrics=raw_metrics,
+            metrics_checked=metrics_checked,
+            vision_capability=vis_cap,
+            vision_source=vis_src,
+            cli_available=bool(cli_bin),
+            installed_model_obj=installed_model_obj,
+        )
+        self.capabilities = caps
+        metadata["runtime_capabilities"] = caps.to_dict()
+        metadata["api_ready"] = api_ready
+        if api_unavailable_reason:
+            metadata["api_unavailable_reason"] = api_unavailable_reason
         engine_state, state_detail = self._classify_engine_state(status_obj, reachable=reachable)
         if engine_state in (ENGINE_TERMINATED, ENGINE_FAULT) and state_detail:
             metadata["engine_state_detail"] = state_detail
-
         unreachable_hint = (
             f"Cannot reach {self.config.api_base_url} ({api_err}). "
             "Verify the active server URL/port (Strata may bind a custom or fallback port instead of 47831)."
             if not reachable
             else None
         )
-        final_err = state_detail if engine_state == ENGINE_TERMINATED else (None if reachable else unreachable_hint)
-
+        final_err = (
+            state_detail
+            if engine_state == ENGINE_TERMINATED
+            else (api_unavailable_reason if (reachable and not api_ready and api_unavailable_reason) else (None if reachable else unreachable_hint))
+        )
         return ServerInspection(
             reachable=reachable,
             detected_context_tokens=detected_ctx,
@@ -733,6 +795,8 @@ class StrataAdapter:
             component_versions=component_versions,
             vision_capability=vis_cap,
             vision_source=vis_src,
+            capabilities=caps,
+            api_ready=api_ready,
         )
 
     @staticmethod
@@ -774,6 +838,88 @@ class StrataAdapter:
             return None
         data = self._safe_get_json(f"{self.config.server_url}/metrics", timeout=6.0)
         return data if isinstance(data, dict) else None
+    def fetch_normalized_metrics(self) -> Optional[Dict[str, Any]]:
+        """Fetch and normalize `/metrics` JSON defensively (never fails the run)."""
+        raw = self.fetch_strata_metrics()
+        norm = normalize_strata_metrics(raw) if raw is not None else None
+        if norm is not None:
+            self.last_normalized_metrics = norm
+        return norm
+    def scan_model_files(self, target_path: Any, timeout_s: int = 30) -> Dict[str, Any]:
+        """
+        Explicit user-invoked, read-only diagnostic via `strata scan <path> --output json`.
+        Never mutates files, never enables `--verify sha` by default, and never downloads/launches models.
+        """
+        strata_bin = _resolve_cli_binary("strata")
+        if not strata_bin:
+            return {
+                "ok": False,
+                "status": "cli_unavailable",
+                "exit_code": None,
+                "parse_mode": "none",
+                "events_count": 0,
+                "found": [],
+                "missing": [],
+                "optional": [],
+                "summary": "Local `strata` CLI executable was not found in PATH.",
+                "stderr_preview": "",
+                "stdout_preview": "",
+            }
+        path_str = str(target_path or "").strip()
+        if not path_str:
+            return {
+                "ok": False,
+                "status": "invalid_path",
+                "exit_code": None,
+                "parse_mode": "none",
+                "events_count": 0,
+                "found": [],
+                "missing": [],
+                "optional": [],
+                "summary": "No model file or folder path was selected for scanning.",
+                "stderr_preview": "",
+                "stdout_preview": "",
+            }
+        try:
+            proc = subprocess.run(
+                [strata_bin, "scan", path_str, "--output", "json"],
+                shell=False,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=max(5, int(timeout_s)),
+                encoding="utf-8",
+                errors="replace",
+            )
+            return parse_strata_scan_output(proc.stdout or "", proc.stderr or "", proc.returncode)
+        except subprocess.TimeoutExpired:
+            return {
+                "ok": False,
+                "status": "timeout",
+                "exit_code": None,
+                "parse_mode": "none",
+                "events_count": 0,
+                "found": [],
+                "missing": [],
+                "optional": [],
+                "summary": f"`strata scan` timed out after {int(timeout_s)}s.",
+                "stderr_preview": "",
+                "stdout_preview": "",
+            }
+        except Exception as err:
+            return {
+                "ok": False,
+                "status": "error",
+                "exit_code": None,
+                "parse_mode": "none",
+                "events_count": 0,
+                "found": [],
+                "missing": [],
+                "optional": [],
+                "summary": f"`strata scan` failed: {_sanitize_error(err, self.config.api_key)}",
+                "stderr_preview": "",
+                "stdout_preview": "",
+            }
 
     # ------------------------------------------------------------------
     # Exact Pre-Flight Token Counting (POST /tokenize + Fallback)
@@ -982,7 +1128,40 @@ class StrataAdapter:
         stream: bool = True,
         stop_event: Optional[threading.Event] = None,
         allow_thought_watchdog: bool = True,
+        reasoning_effort: Optional[str] = None,
+        reasoning_budget_tokens: Optional[int] = None,
+        force_reasoning_params: bool = False,
     ) -> ChatCompletionResult:
+        req_reasoning_effort = normalize_reasoning_effort(reasoning_effort)
+        req_reasoning_budget = normalize_reasoning_budget_tokens(reasoning_budget_tokens)
+        send_reasoning_effort: Optional[str] = None
+        send_reasoning_budget: Optional[int] = None
+        if req_reasoning_effort is not None:
+            eff_cap = self.capabilities.get_capability("reasoning_effort")
+            if eff_cap == CAPABILITY_SUPPORTED or (eff_cap == CAPABILITY_UNKNOWN and force_reasoning_params):
+                send_reasoning_effort = req_reasoning_effort
+            else:
+                self.events.emit(
+                    EventType.LOG,
+                    f"[ADAPTER] Omitting `reasoning_effort={req_reasoning_effort}` for model "
+                    f"'{self.config.model_name or 'active'}' at {self.config.api_base_url} "
+                    f"(capability={eff_cap}).",
+                    data={"field": "reasoning_effort", "capability": eff_cap},
+                    level="warning",
+                )
+        if req_reasoning_budget is not None:
+            bud_cap = self.capabilities.get_capability("reasoning_budget")
+            if bud_cap == CAPABILITY_SUPPORTED or (bud_cap == CAPABILITY_UNKNOWN and force_reasoning_params):
+                send_reasoning_budget = req_reasoning_budget
+            else:
+                self.events.emit(
+                    EventType.LOG,
+                    f"[ADAPTER] Omitting `reasoning_budget_tokens={req_reasoning_budget}` for model "
+                    f"'{self.config.model_name or 'active'}' at {self.config.api_base_url} "
+                    f"(capability={bud_cap}).",
+                    data={"field": "reasoning_budget_tokens", "capability": bud_cap},
+                    level="warning",
+                )
         include_stream_options = stream
         retries_used = 0
         last_err: Optional[Exception] = None
@@ -1032,6 +1211,10 @@ class StrataAdapter:
             if tools_schema and self.config.tool_protocol in ("auto", "native"):
                 payload["tools"] = tools_schema
                 payload["tool_choice"] = "auto"
+            if send_reasoning_effort is not None:
+                payload["reasoning_effort"] = send_reasoning_effort
+            if send_reasoning_budget is not None:
+                payload["reasoning_budget_tokens"] = send_reasoning_budget
 
             start_ts = time.time()
             try:

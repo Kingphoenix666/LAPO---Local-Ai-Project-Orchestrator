@@ -1,0 +1,818 @@
+"""Single Source of Truth (SSOT) for Strata/HotRod capability detection, Qwen4 readiness,
+defensive JSON metrics normalization, and read-only `strata scan` parsing.
+"""
+from __future__ import annotations
+import json
+import re
+from typing import Any, Dict, List, Optional, Tuple
+from lapo.models import (
+    CAPABILITY_SUPPORTED,
+    CAPABILITY_UNKNOWN,
+    CAPABILITY_UNSUPPORTED,
+    CLI_AVAILABLE,
+    CLI_UNAVAILABLE,
+    RuntimeCapabilities,
+    utc_now_iso,
+)
+# Forbidden keys that must NEVER be copied into normalized telemetry/reports (HR-05 privacy)
+_REDACTED_CONTENT_KEYS = frozenset({
+    "prompt",
+    "prompts",
+    "input",
+    "messages",
+    "response",
+    "output",
+    "content",
+    "reasoning",
+    "reasoning_content",
+    "completion",
+    "headers",
+    "authorization",
+    "api_key",
+    "cookie",
+    "cookies",
+    "request_body",
+    "response_body",
+})
+def _as_bool_or_none(val: Any) -> Optional[bool]:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        low = val.strip().lower()
+        if low in ("true", "yes", "1", "supported", "enabled", "available"):
+            return True
+        if low in ("false", "no", "0", "unsupported", "disabled", "unavailable", "none", "off"):
+            return False
+    return None
+def _as_float_or_none(val: Any) -> Optional[float]:
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, (int, float)):
+        return float(val)
+    return None
+def _as_int_or_none(val: Any) -> Optional[int]:
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, int):
+        return val
+    if isinstance(val, float) and val.is_integer():
+        return int(val)
+    return None
+def _as_str_or_none(val: Any) -> Optional[str]:
+    if val is None or isinstance(val, (bool, dict, list)):
+        return None
+    s = str(val).strip()
+    return s or None
+def _detect_provider(
+    props: Optional[Dict[str, Any]],
+    status: Optional[Dict[str, Any]],
+    model_obj: Optional[Dict[str, Any]],
+    metrics: Optional[Dict[str, Any]],
+    cli_available: bool,
+) -> str:
+    sources = [props, status, model_obj, metrics]
+    for src in sources:
+        if not isinstance(src, dict):
+            continue
+        blob = " ".join(
+            str(src.get(k) or "")
+            for k in ("provider", "server", "engine", "engine_name", "engine_build", "fork", "service", "owned_by")
+        ).lower()
+        if "hotrod" in blob or "looper" in blob:
+            return "strata_hotrod"
+        if "strata" in blob:
+            return "strata"
+        if "ollama" in blob:
+            return "ollama"
+        if "lmstudio" in blob or "lm-studio" in blob:
+            return "lm_studio"
+        if "llama.cpp" in blob or "llama-server" in blob:
+            return "llama_cpp"
+        eng = src.get("engine")
+        if isinstance(eng, dict):
+            eng_blob = " ".join(str(eng.get(k) or "") for k in ("name", "family", "build", "fork")).lower()
+            if "hotrod" in eng_blob or "looper" in eng_blob:
+                return "strata_hotrod"
+            if "strata" in eng_blob:
+                return "strata"
+    if isinstance(metrics, dict) and any(k in metrics for k in ("conversation_cache", "residency", "timeline")):
+        return "strata_hotrod" if ("residency" in metrics or "timeline" in metrics) else "strata"
+    if isinstance(status, dict) and any(k in status for k in ("engine", "cache_max_tokens")):
+        return "strata"
+    if cli_available and (isinstance(status, dict) or isinstance(props, dict)):
+        return "strata"
+    return "openai_compatible" if (props or status or model_obj) else "unknown"
+def _detect_engine_family(
+    props: Optional[Dict[str, Any]],
+    status: Optional[Dict[str, Any]],
+    model_obj: Optional[Dict[str, Any]],
+    metrics: Optional[Dict[str, Any]],
+) -> Tuple[str, Optional[str]]:
+    """
+    Detect engine family ONLY from authoritative metadata fields (never from arbitrary display names alone).
+    Returns `(family, source)`.
+    """
+    candidates: List[Tuple[str, Any]] = []
+    if isinstance(status, dict):
+        for k in ("engine_family", "engine_name", "engine_path", "engine_kind", "family", "engine"):
+            if status.get(k) is not None:
+                candidates.append((f"/status.{k}", status.get(k)))
+    if isinstance(props, dict):
+        for k in ("engine_family", "engine_name", "engine_kind", "family", "dialect"):
+            if props.get(k) is not None:
+                candidates.append((f"/props.{k}", props.get(k)))
+    if isinstance(model_obj, dict):
+        for k in ("engine_family", "engine", "engine_path", "family", "model_family", "architecture", "dialect"):
+            if model_obj.get(k) is not None:
+                candidates.append((f"/v1/models.{k}", model_obj.get(k)))
+    if isinstance(metrics, dict) and isinstance(metrics.get("engine"), dict):
+        eng = metrics["engine"]
+        for k in ("family", "engine_family", "name", "engine", "dialect"):
+            if eng.get(k) is not None:
+                candidates.append((f"/metrics.engine.{k}", eng.get(k)))
+    for src_label, raw_val in candidates:
+        if isinstance(raw_val, dict):
+            val = " ".join(str(v) for v in raw_val.values() if v is not None).lower()
+        else:
+            val = str(raw_val).strip().lower()
+        if not val:
+            continue
+        if "hotrod" in val and "deepseek" in val:
+            return "hotrod_deepseek", src_label
+        if "hotrod" in val and "qwen" in val:
+            return "hotrod_qwen", src_label
+        if "strata-q4" in val or "q4-lite" in val or "qwen4" in val or "qwen-4" in val:
+            return "qwen4", src_label
+        if "deepseek" in val and ("hotrod" in src_label or "looper" in val):
+            return "hotrod_deepseek", src_label
+        if "inkling" in val:
+            return "inkling", src_label
+        if re.search(r"\bling\b", val):
+            return "ling", src_label
+        if "hy4" in val or "hunyuan" in val:
+            return "hy4", src_label
+        if "qwen" in val:
+            return "qwen", src_label
+    return "unknown", None
+def _detect_model_source(
+    props: Optional[Dict[str, Any]],
+    status: Optional[Dict[str, Any]],
+    model_obj: Optional[Dict[str, Any]],
+    metrics: Optional[Dict[str, Any]],
+) -> Tuple[str, Optional[str]]:
+    """Detect `.strata` pack vs `gguf` vs `custom` strictly from authoritative metadata."""
+    containers: List[Tuple[str, Dict[str, Any]]] = []
+    if isinstance(model_obj, dict):
+        containers.append(("/v1/models", model_obj))
+    if isinstance(props, dict):
+        containers.append(("/props", props))
+    if isinstance(status, dict):
+        containers.append(("/status", status))
+    if isinstance(metrics, dict) and isinstance(metrics.get("engine"), dict):
+        containers.append(("/metrics.engine", metrics["engine"]))
+    for src_label, obj in containers:
+        for k in ("model_source", "source_type", "build_type", "format", "model_format", "pack_type", "file", "model_path"):
+            raw = obj.get(k)
+            if not raw or not isinstance(raw, str):
+                continue
+            low = raw.strip().lower()
+            if "strata_pack" in low or low.endswith(".strata") or ".strata" in low or low == "strata":
+                return "strata_pack", f"{src_label}.{k}"
+            if "gguf" in low or "unsloth" in low:
+                return "gguf", f"{src_label}.{k}"
+            if low == "custom":
+                return "custom", f"{src_label}.{k}"
+        if obj.get("custom") is True or obj.get("is_custom") is True:
+            return "custom", f"{src_label}.custom"
+    return "unknown", None
+def _detect_backend(
+    props: Optional[Dict[str, Any]],
+    status: Optional[Dict[str, Any]],
+    model_obj: Optional[Dict[str, Any]],
+    metrics: Optional[Dict[str, Any]],
+) -> Tuple[str, Optional[str]]:
+    containers: List[Tuple[str, Dict[str, Any]]] = []
+    if isinstance(status, dict):
+        containers.append(("/status", status))
+    if isinstance(props, dict):
+        containers.append(("/props", props))
+    if isinstance(model_obj, dict):
+        containers.append(("/v1/models", model_obj))
+    if isinstance(metrics, dict) and isinstance(metrics.get("engine"), dict):
+        containers.append(("/metrics.engine", metrics["engine"]))
+    if isinstance(metrics, dict) and isinstance(metrics.get("hardware_static"), dict):
+        containers.append(("/metrics.hardware_static", metrics["hardware_static"]))
+    for src_label, obj in containers:
+        for k in ("backend", "compute_backend", "gpu_backend", "accelerator", "device_backend"):
+            raw = obj.get(k)
+            if not raw or not isinstance(raw, str):
+                continue
+            low = raw.strip().lower()
+            for known in ("cuda", "hip", "rocm", "metal", "sycl"):
+                if known in low:
+                    norm = "hip" if known == "rocm" else known
+                    return norm, f"{src_label}.{k}"
+    return "unknown", None
+def _extract_explicit_cap_flag(
+    obj: Optional[Dict[str, Any]],
+    names: Tuple[str, ...],
+    param_names: Tuple[str, ...] = (),
+) -> Optional[bool]:
+    """Check explicit capability maps, boolean fields, and supported_parameters lists."""
+    if not isinstance(obj, dict):
+        return None
+    caps = obj.get("capabilities")
+    if isinstance(caps, dict):
+        for n in names:
+            if n in caps:
+                parsed = _as_bool_or_none(caps[n])
+                if parsed is not None:
+                    return parsed
+    features = obj.get("features")
+    if isinstance(features, dict):
+        for n in names:
+            if n in features:
+                parsed = _as_bool_or_none(features[n])
+                if parsed is not None:
+                    return parsed
+    elif isinstance(features, list):
+        fset = {str(x).strip().lower() for x in features}
+        for n in names:
+            if n.lower() in fset:
+                return True
+    for n in names:
+        for key in (n, f"supports_{n}", f"{n}_supported"):
+            if key in obj:
+                parsed = _as_bool_or_none(obj[key])
+                if parsed is not None:
+                    return parsed
+    if param_names:
+        for list_key in ("supported_parameters", "supported_request_fields", "request_parameters"):
+            plist = obj.get(list_key)
+            if isinstance(plist, list):
+                pset = {str(x).strip().lower() for x in plist}
+                if any(p.lower() in pset for p in param_names):
+                    return True
+                # Only treat explicit non-empty supported_parameters list as negative if it's authoritative
+                if pset:
+                    return False
+    return None
+def inspect_runtime_capabilities(
+    *,
+    model_id: str,
+    api_ok: bool,
+    model_obj: Optional[Dict[str, Any]],
+    props: Optional[Dict[str, Any]],
+    model_props: Optional[Dict[str, Any]],
+    status: Optional[Dict[str, Any]],
+    metrics: Optional[Dict[str, Any]],
+    metrics_checked: bool,
+    vision_capability: str,
+    vision_source: Optional[str],
+    cli_available: bool,
+    installed_model_obj: Optional[Dict[str, Any]] = None,
+) -> Tuple[RuntimeCapabilities, bool, Optional[str]]:
+    """
+    Build normalized tri-state `RuntimeCapabilities`, plus `(api_ready, api_unavailable_reason)`.
+    Strict rules:
+    - Never infer Vision/Loop/Drafting/Reasoning from model display name alone.
+    - Never treat first `/v1/models` entry as metadata for a different configured model.
+    - Never duplicate Strata's upstream `LOOP_READY` matrix.
+    """
+    provider = _detect_provider(props, status, model_obj, metrics, cli_available)
+    merged_props = model_props if isinstance(model_props, dict) else props
+    engine_family, fam_src = _detect_engine_family(merged_props, status, model_obj, metrics)
+    model_source, src_src = _detect_model_source(merged_props, status, model_obj, metrics)
+    backend, back_src = _detect_backend(merged_props, status, model_obj, metrics)
+    rc = RuntimeCapabilities(
+        provider=provider,
+        model_id=model_id,
+        engine_family=engine_family,
+        model_source=model_source,
+        backend=backend,
+    )
+    if fam_src:
+        rc.capability_sources["engine_family"] = fam_src
+    if src_src:
+        rc.capability_sources["model_source"] = src_src
+    if back_src:
+        rc.capability_sources["backend"] = back_src
+    # 1) CLI availability
+    rc.set_capability(
+        "model_scan_cli",
+        CLI_AVAILABLE if cli_available else CLI_UNAVAILABLE,
+        "local_cli_path",
+    )
+    # 2) Vision (strictly mirrored from exact-model Vision inspection)
+    if vision_capability == "available":
+        rc.set_capability("vision", CAPABILITY_SUPPORTED, vision_source or "vision_inspection")
+    elif vision_capability == "unavailable":
+        rc.set_capability("vision", CAPABILITY_UNSUPPORTED, vision_source or "vision_inspection")
+    else:
+        rc.set_capability("vision", CAPABILITY_UNKNOWN, vision_source)
+    # 3) Chat Completions & OpenAI API serving readiness (STR-03)
+    explicit_api_ready: Optional[bool] = None
+    api_ready_src: Optional[str] = None
+    for src_label, obj in (
+        ("/status", status),
+        ("/props", merged_props),
+        ("/v1/models", model_obj),
+    ):
+        flag = _extract_explicit_cap_flag(
+            obj,
+            ("chat_completions", "openai_api", "api_serving", "serving_api", "api_ready"),
+        )
+        if flag is not None:
+            explicit_api_ready = flag
+            api_ready_src = src_label
+            break
+    api_unavailable_reason: Optional[str] = None
+    if explicit_api_ready is False:
+        api_ready = False
+        rc.set_capability("chat_completions", CAPABILITY_UNSUPPORTED, api_ready_src)
+        api_unavailable_reason = (
+            f"API endpoint unavailable / not exposed by active engine ({api_ready_src})"
+        )
+    elif api_ok:
+        api_ready = True
+        rc.set_capability("chat_completions", CAPABILITY_SUPPORTED, "/v1/models")
+    else:
+        api_ready = False
+        if status is not None or installed_model_obj is not None:
+            rc.set_capability("chat_completions", CAPABILITY_UNSUPPORTED, "/v1/models")
+            api_unavailable_reason = (
+                "API endpoint unavailable / not exposed: model/runtime detected, but "
+                "/v1/models did not expose an OpenAI-compatible serving endpoint"
+            )
+        else:
+            rc.set_capability("chat_completions", CAPABILITY_UNKNOWN, None)
+    # Ordered authoritative sources for capability flags (exact selected model first)
+    cap_sources: List[Tuple[str, Optional[Dict[str, Any]]]] = [
+        ("/v1/models", model_obj),
+        ("/props?model" if model_props is not None else "/props", merged_props),
+        ("/props", props if props is not merged_props else None),
+        ("/status", status),
+    ]
+    # 4) Tool calls
+    for src_label, obj in cap_sources:
+        flag = _extract_explicit_cap_flag(obj, ("tool_calls", "tools", "function_calling"))
+        if flag is not None:
+            rc.set_capability(
+                "tool_calls",
+                CAPABILITY_SUPPORTED if flag else CAPABILITY_UNSUPPORTED,
+                src_label,
+            )
+            break
+    # 5) Reasoning effort & reasoning budget tokens (STR-04)
+    for src_label, obj in cap_sources:
+        flag = _extract_explicit_cap_flag(
+            obj,
+            ("reasoning_effort",),
+            param_names=("reasoning_effort",),
+        )
+        if flag is not None:
+            rc.set_capability(
+                "reasoning_effort",
+                CAPABILITY_SUPPORTED if flag else CAPABILITY_UNSUPPORTED,
+                src_label,
+            )
+            break
+    for src_label, obj in cap_sources:
+        flag = _extract_explicit_cap_flag(
+            obj,
+            ("reasoning_budget", "reasoning_budget_tokens"),
+            param_names=("reasoning_budget_tokens", "reasoning_budget"),
+        )
+        if flag is not None:
+            rc.set_capability(
+                "reasoning_budget",
+                CAPABILITY_SUPPORTED if flag else CAPABILITY_UNSUPPORTED,
+                src_label,
+            )
+            break
+    # 6) Drafting, Loop, Loop-per-request, Batch (STR-03 & HR-04: observe only, never guess)
+    for cap_key, names in (
+        ("drafting", ("drafting", "mtp", "mtp_drafting", "speculative_decoding")),
+        ("loop", ("loop", "loop_adapter", "two_step_loop")),
+        ("loop_per_request", ("loop_per_request", "loop_passes")),
+        ("batch", ("batch", "batching", "parallel_slots")),
+    ):
+        for src_label, obj in cap_sources:
+            flag = _extract_explicit_cap_flag(obj, names)
+            if flag is not None:
+                rc.set_capability(
+                    cap_key,
+                    CAPABILITY_SUPPORTED if flag else CAPABILITY_UNSUPPORTED,
+                    src_label,
+                )
+                break
+    # Runtime observations from `/metrics` (only positive runtime evidence, never guesses)
+    if isinstance(metrics, dict):
+        rc.set_capability("metrics_json", CAPABILITY_SUPPORTED, "/metrics")
+        eng = metrics.get("engine") if isinstance(metrics.get("engine"), dict) else {}
+        if rc.get_capability("drafting") == CAPABILITY_UNKNOWN:
+            raw_draft = eng.get("drafting") or eng.get("drafter")
+            if isinstance(raw_draft, str) and raw_draft.strip():
+                low_d = raw_draft.strip().lower()
+                if low_d in ("mtp", "dflash2", "auto", "on", "enabled"):
+                    rc.set_capability("drafting", CAPABILITY_SUPPORTED, "/metrics.engine")
+                elif low_d in ("off", "none", "disabled", "false"):
+                    rc.set_capability("drafting", CAPABILITY_UNSUPPORTED, "/metrics.engine")
+        if rc.get_capability("loop") == CAPABILITY_UNKNOWN:
+            raw_loop = eng.get("loop") if "loop" in eng else eng.get("loop_enabled")
+            b_loop = _as_bool_or_none(raw_loop)
+            if b_loop is not None:
+                rc.set_capability(
+                    "loop",
+                    CAPABILITY_SUPPORTED if b_loop else CAPABILITY_UNSUPPORTED,
+                    "/metrics.engine",
+                )
+        if rc.get_capability("batch") == CAPABILITY_UNKNOWN:
+            live = metrics.get("live") if isinstance(metrics.get("live"), dict) else {}
+            slots = live.get("slots")
+            if isinstance(slots, list) and len(slots) > 1:
+                rc.set_capability("batch", CAPABILITY_SUPPORTED, "/metrics.live.slots")
+    elif metrics_checked:
+        rc.set_capability("metrics_json", CAPABILITY_UNSUPPORTED, "/metrics")
+    # Compact observed runtime state summary (not raw secrets)
+    obs: Dict[str, Any] = {}
+    if isinstance(metrics, dict) and isinstance(metrics.get("engine"), dict):
+        eng = metrics["engine"]
+        for k in ("drafting", "drafter", "loop", "loop_enabled", "loop_passes", "kv_type", "max_context"):
+            if k in eng and eng[k] is not None:
+                obs[k] = eng[k]
+    if obs:
+        rc.raw_metadata["observed_engine"] = obs
+    return rc, api_ready, api_unavailable_reason
+# ----------------------------------------------------------------------
+# HR-01: Backward-compatible Strata / HotRod `/metrics` JSON normalizer
+# ----------------------------------------------------------------------
+def _strip_private_keys(obj: Dict[str, Any]) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    for k, v in obj.items():
+        lk = str(k).strip().lower()
+        if lk in _REDACTED_CONTENT_KEYS or "secret" in lk or "token_text" in lk:
+            continue
+        if isinstance(v, (int, float, bool)) or v is None:
+            out[k] = v
+        elif isinstance(v, str) and len(v) <= 128:
+            out[k] = v
+    return out
+def normalize_strata_metrics(
+    raw: Any,
+    *,
+    captured_at: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Defensively normalize official Strata and Strata-HotRod (`looper.v2` and older) `/metrics` JSON.
+    Rules:
+    - Non-dict / Prometheus text inputs return None safely.
+    - Absent fields remain None / omitted, NEVER fabricated as 0.
+    - Never persists full `timeline` arrays, full `residency` maps, or any request prompt/output/headers.
+    """
+    if not isinstance(raw, dict):
+        return None
+    ts = captured_at or utc_now_iso()
+    missing_groups: List[str] = []
+    # 1) engine
+    engine_out: Dict[str, Any] = {}
+    raw_eng = raw.get("engine")
+    if isinstance(raw_eng, dict):
+        for src_k, dst_k in (
+            ("model", "model"),
+            ("model_id", "model"),
+            ("family", "engine_family"),
+            ("engine_family", "engine_family"),
+            ("version", "engine_version"),
+            ("build", "engine_build"),
+            ("max_context", "max_context"),
+            ("n_ctx", "max_context"),
+            ("drafting", "drafting"),
+            ("drafter", "drafting"),
+            ("kv_type", "kv_type"),
+            ("kv", "kv_type"),
+            ("expert_slots", "expert_slots"),
+            ("experts", "experts_total"),
+            ("resident_experts", "resident_experts"),
+            ("expert_cache_mib", "expert_cache_mib"),
+            ("cache_mb", "expert_cache_mb"),
+            ("loop", "loop"),
+            ("loop_enabled", "loop_enabled"),
+            ("loop_passes", "loop_passes"),
+            ("batch_size", "batch_size"),
+        ):
+            if src_k in raw_eng and raw_eng[src_k] is not None and dst_k not in engine_out:
+                engine_out[dst_k] = raw_eng[src_k]
+    else:
+        missing_groups.append("engine")
+    # 2) totals (supports both nested `totals` and flat legacy Strata `/metrics`)
+    totals_out: Dict[str, Any] = {}
+    raw_totals = raw.get("totals") if isinstance(raw.get("totals"), dict) else None
+    totals_src = raw_totals if raw_totals is not None else raw
+    total_fields = (
+        ("since", "since", _as_str_or_none),
+        ("requests", "requests", _as_int_or_none),
+        ("prompt_tokens", "prompt_tokens", _as_int_or_none),
+        ("prompt_tokens_reused", "prompt_tokens_reused", _as_int_or_none),
+        ("reused_tokens", "prompt_tokens_reused", _as_int_or_none),
+        ("reused", "prompt_tokens_reused", _as_int_or_none),
+        ("output_tokens", "output_tokens", _as_int_or_none),
+        ("completion_tokens", "output_tokens", _as_int_or_none),
+        ("prompt_ms", "prompt_ms", _as_float_or_none),
+        ("decode_ms", "decode_ms", _as_float_or_none),
+        ("drafts_offered", "drafts_offered", _as_int_or_none),
+        ("drafts_accepted", "drafts_accepted", _as_int_or_none),
+        ("file_read_mb", "file_read_mb", _as_float_or_none),
+        ("ssd_read_mb", "file_read_mb", _as_float_or_none),
+        ("file_mb", "file_read_mb", _as_float_or_none),
+        ("ram_blobs", "ram_blobs", _as_int_or_none),
+        ("file_blobs", "file_blobs", _as_int_or_none),
+        ("hit_rate", "hit_rate", _as_float_or_none),
+        ("pcie_share", "pcie_share", _as_float_or_none),
+    )
+    for src_k, dst_k, conv in total_fields:
+        if dst_k in totals_out:
+            continue
+        if src_k in totals_src and totals_src[src_k] is not None:
+            parsed = conv(totals_src[src_k])
+            if parsed is not None:
+                totals_out[dst_k] = parsed
+    # Keep legacy `since` as int/float timestamp too if numeric
+    if "since" not in totals_out and "since" in totals_src and totals_src["since"] is not None:
+        if not isinstance(totals_src["since"], (bool, dict, list)):
+            totals_out["since"] = totals_src["since"]
+    if not totals_out:
+        missing_groups.append("totals")
+    # 3) live & live.slots (parallel/batch observation only)
+    live_out: Dict[str, Any] = {}
+    raw_live = raw.get("live")
+    if isinstance(raw_live, dict):
+        for k in (
+            "state",
+            "queued_requests",
+            "prompt_progress",
+            "prompt_read_tokens",
+            "generated_tokens",
+            "decode_tok_s",
+            "prefill_tok_s",
+            "hit_rate",
+            "pcie_share",
+        ):
+            if k in raw_live and raw_live[k] is not None:
+                live_out[k] = raw_live[k]
+        raw_slots = raw_live.get("slots")
+        if isinstance(raw_slots, list):
+            slot_summaries = []
+            for s in raw_slots[:16]:
+                if isinstance(s, dict):
+                    slot_summaries.append(
+                        {
+                            "id": s.get("id"),
+                            "state": _as_str_or_none(s.get("state")),
+                            "prompt_tokens": _as_int_or_none(s.get("prompt_tokens")),
+                            "generated_tokens": _as_int_or_none(s.get("generated_tokens")),
+                            "tok_s": _as_float_or_none(s.get("tok_s") if "tok_s" in s else s.get("decode_tok_s")),
+                        }
+                    )
+            live_out["slots_count"] = len(raw_slots)
+            live_out["active_slots"] = sum(
+                1 for s in slot_summaries if (s.get("state") or "").lower() not in ("", "idle", "free")
+            )
+            live_out["slots"] = slot_summaries
+    else:
+        missing_groups.append("live")
+    # 4) hardware & optional hardware_static
+    hw_out: Dict[str, Any] = {}
+    raw_hw = raw.get("hardware")
+    raw_hws = raw.get("hardware_static")
+    if isinstance(raw_hws, dict):
+        for k in ("gpu_name", "cpu_name"):
+            v = _as_str_or_none(raw_hws.get(k))
+            if v is not None:
+                hw_out[k] = v
+    if isinstance(raw_hw, dict):
+        hw_aliases = (
+            ("gpu_util_pct", "gpu_util_pct"),
+            ("gpu_util", "gpu_util_pct"),
+            ("gpu_load_pct", "gpu_util_pct"),
+            ("gpu_mem_used_bytes", "gpu_mem_used_bytes"),
+            ("gpu_mem_used", "gpu_mem_used_bytes"),
+            ("gpu_mem_total_bytes", "gpu_mem_total_bytes"),
+            ("gpu_mem_total", "gpu_mem_total_bytes"),
+            ("gpu_mem_used_mb", "gpu_mem_used_mb"),
+            ("gpu_temp_c", "gpu_temp_c"),
+            ("gpu_temp", "gpu_temp_c"),
+            ("gpu_power_w", "gpu_power_w"),
+            ("gpu_pcie_gen", "gpu_pcie_gen"),
+            ("gpu_pcie_gen_max", "gpu_pcie_gen_max"),
+            ("cpu_pct", "cpu_pct"),
+            ("ram_used_bytes", "ram_used_bytes"),
+            ("ram_used", "ram_used_bytes"),
+            ("ram_total_bytes", "ram_total_bytes"),
+            ("ram_total", "ram_total_bytes"),
+            ("ram_used_mb", "ram_used_mb"),
+            ("disk_read_mb_s", "disk_read_mb_s"),
+            ("disk_read_mb", "disk_read_mb"),
+            ("disk_write_mb", "disk_write_mb"),
+            ("file_read_mb", "file_read_mb"),
+            ("pcie_rx_mb_s", "pcie_rx_mb_s"),
+            ("pcie_tx_mb_s", "pcie_tx_mb_s"),
+            ("pcie_share", "pcie_share"),
+        )
+        for src_k, dst_k in hw_aliases:
+            if dst_k in hw_out:
+                continue
+            if src_k in raw_hw and raw_hw[src_k] is not None:
+                val = _as_float_or_none(raw_hw[src_k])
+                if val is not None:
+                    hw_out[dst_k] = val
+        gpus = raw_hw.get("gpus")
+        if isinstance(gpus, list):
+            hw_out["gpu_count"] = len(gpus)
+            if gpus and isinstance(gpus[0], dict):
+                g0 = gpus[0]
+                if "gpu_util_pct" not in hw_out:
+                    v = _as_float_or_none(g0.get("util_pct") if "util_pct" in g0 else g0.get("load_pct"))
+                    if v is not None:
+                        hw_out["gpu_util_pct"] = v
+                if "gpu_mem_used_bytes" not in hw_out:
+                    v = _as_float_or_none(g0.get("mem_used_bytes") if "mem_used_bytes" in g0 else g0.get("vram_used_bytes"))
+                    if v is not None:
+                        hw_out["gpu_mem_used_bytes"] = v
+                if "gpu_mem_total_bytes" not in hw_out:
+                    v = _as_float_or_none(g0.get("mem_total_bytes") if "mem_total_bytes" in g0 else g0.get("vram_total_bytes"))
+                    if v is not None:
+                        hw_out["gpu_mem_total_bytes"] = v
+                if "gpu_temp_c" not in hw_out:
+                    v = _as_float_or_none(g0.get("temp_c"))
+                    if v is not None:
+                        hw_out["gpu_temp_c"] = v
+    if not isinstance(raw_hw, dict) and not isinstance(raw_hws, dict):
+        missing_groups.append("hardware")
+    # 5) conversation_cache
+    cc_out: Dict[str, Any] = {}
+    raw_cc = raw.get("conversation_cache")
+    if isinstance(raw_cc, dict):
+        for k in ("enabled", "budget", "budget_mib", "budget_tokens", "slots", "parks", "restores", "evictions", "reused_tokens"):
+            if k in raw_cc and raw_cc[k] is not None:
+                cc_out[k] = raw_cc[k]
+    else:
+        missing_groups.append("conversation_cache")
+    # 6) request_summary (strictly numeric, non-content summaries only; HR-05)
+    req_out: Dict[str, Any] = {}
+    raw_reqs = raw.get("requests")
+    if isinstance(raw_reqs, list) and raw_reqs:
+        latest = raw_reqs[-1] if isinstance(raw_reqs[-1], dict) else None
+        req_out["count"] = len(raw_reqs)
+        if latest:
+            safe_latest = _strip_private_keys(latest)
+            for k in ("duration_ms", "hit_rate", "decode_tok_s", "prefill_tok_s", "prompt_tokens", "output_tokens", "status"):
+                if k in safe_latest:
+                    req_out[f"latest_{k}"] = safe_latest[k]
+    elif isinstance(raw_reqs, dict):
+        safe_dict = _strip_private_keys(raw_reqs)
+        for k in ("count", "latest_hit_rate", "hit_rate", "latest_decode_tok_s", "avg_decode_tok_s", "duration_ms"):
+            if k in safe_dict:
+                req_out[k] = safe_dict[k]
+    else:
+        missing_groups.append("requests")
+    # 7) residency_summary (compact summary only; never persist full expert maps; HR-06)
+    res_out: Dict[str, Any] = {}
+    raw_res = raw.get("residency")
+    if isinstance(raw_res, dict):
+        rows = raw_res.get("rows") or raw_res.get("layers") or raw_res.get("experts")
+        if isinstance(rows, list):
+            res_out["row_count"] = len(rows)
+        elif isinstance(rows, dict):
+            res_out["row_count"] = len(rows)
+        for k in ("age_ms", "updated_at", "hit_rate", "pcie_share", "resident_pct"):
+            if k in raw_res and raw_res[k] is not None and not isinstance(raw_res[k], (dict, list)):
+                res_out[k] = raw_res[k]
+    elif isinstance(raw_res, list):
+        res_out["row_count"] = len(raw_res)
+    else:
+        missing_groups.append("residency")
+    # 8) timeline_summary (compact summary only; never persist full timeline arrays; HR-06)
+    tl_out: Dict[str, Any] = {}
+    raw_tl = raw.get("timeline")
+    if isinstance(raw_tl, dict):
+        windows = raw_tl.get("windows") or raw_tl.get("events") or raw_tl.get("layers")
+        if isinstance(windows, list):
+            tl_out["window_count"] = len(windows)
+            wait_vals = [
+                _as_float_or_none(w.get("read_wait_ms") if "read_wait_ms" in w else w.get("host_wait_ms"))
+                for w in windows
+                if isinstance(w, dict)
+            ]
+            valid_waits = [v for v in wait_vals if v is not None]
+            if valid_waits:
+                tl_out["total_read_wait_ms"] = round(sum(valid_waits), 3)
+        for k in ("enabled", "total_read_wait_ms", "window_count"):
+            if k in raw_tl and raw_tl[k] is not None and k not in tl_out and not isinstance(raw_tl[k], (dict, list)):
+                tl_out[k] = raw_tl[k]
+    elif isinstance(raw_tl, list):
+        tl_out["window_count"] = len(raw_tl)
+    else:
+        missing_groups.append("timeline")
+    return {
+        "source": "strata_metrics",
+        "captured_at": ts,
+        "engine": engine_out,
+        "totals": totals_out,
+        "live": live_out,
+        "hardware": hw_out,
+        "conversation_cache": cc_out,
+        "request_summary": req_out,
+        "residency_summary": res_out,
+        "timeline_summary": tl_out,
+        "missing_groups": missing_groups,
+    }
+# ----------------------------------------------------------------------
+# STR-06: Defensive JSON / JSONL parser for read-only `strata scan`
+# ----------------------------------------------------------------------
+def parse_strata_scan_output(stdout: str, stderr: str = "", returncode: int = 0) -> Dict[str, Any]:
+    """
+    Parse `strata scan <path> --output json` output supporting both single JSON documents
+    and JSONL streams (progress events + final result event).
+    """
+    raw_out = (stdout or "").strip()
+    raw_err = (stderr or "").strip()
+    parsed_events: List[Dict[str, Any]] = []
+    result_obj: Optional[Dict[str, Any]] = None
+    parse_mode = "empty"
+    if raw_out:
+        # Path A: Try single JSON document first
+        try:
+            doc = json.loads(raw_out)
+            if isinstance(doc, dict):
+                result_obj = doc
+                parsed_events.append(doc)
+                parse_mode = "json"
+            elif isinstance(doc, list):
+                dict_items = [x for x in doc if isinstance(x, dict)]
+                parsed_events.extend(dict_items)
+                if dict_items:
+                    result_obj = dict_items[-1]
+                parse_mode = "json_list"
+        except Exception:
+            # Path B: Parse line-by-line JSONL (progress + result events)
+            parse_mode = "jsonl"
+            for line in raw_out.splitlines():
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                try:
+                    item = json.loads(stripped)
+                except Exception:
+                    continue
+                if isinstance(item, dict):
+                    parsed_events.append(item)
+                    ev_type = str(item.get("event") or item.get("type") or "").strip().lower()
+                    if ev_type in ("result", "summary", "done", "complete") or any(
+                        k in item for k in ("found", "missing", "files", "assets")
+                    ):
+                        result_obj = item
+            if result_obj is None and parsed_events:
+                result_obj = parsed_events[-1]
+    found_files: List[str] = []
+    missing_files: List[str] = []
+    optional_files: List[str] = []
+    if isinstance(result_obj, dict):
+        # Unwrap nested `result` payload if JSONL wraps it
+        inner = result_obj.get("result") if isinstance(result_obj.get("result"), dict) else result_obj
+        for k, target in (
+            ("found", found_files),
+            ("present", found_files),
+            ("missing", missing_files),
+            ("optional", optional_files),
+        ):
+            val = inner.get(k)
+            if isinstance(val, list):
+                for item in val:
+                    if isinstance(item, str):
+                        target.append(item)
+                    elif isinstance(item, dict):
+                        label = item.get("name") or item.get("file") or item.get("kind") or item.get("role")
+                        if label:
+                            target.append(str(label))
+    status = "ok" if (returncode == 0 and result_obj is not None) else (
+        "diagnostic_nonzero" if returncode != 0 else "unparseable_output"
+    )
+    return {
+        "ok": returncode == 0 and result_obj is not None,
+        "status": status,
+        "exit_code": int(returncode),
+        "parse_mode": parse_mode,
+        "events_count": len(parsed_events),
+        "found": found_files,
+        "missing": missing_files,
+        "optional": optional_files,
+        "summary": (
+            f"Scan complete: {len(found_files)} found, {len(missing_files)} missing, "
+            f"{len(optional_files)} optional."
+            if result_obj is not None
+            else (raw_err[:240] or raw_out[:240] or f"strata scan exited with code {returncode}")
+        ),
+        "stderr_preview": raw_err[:400],
+        "stdout_preview": raw_out[:400] if result_obj is None else "",
+    }

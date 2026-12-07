@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from lapo.config import STRATA_HOTROD_PROFILES, RuntimeConfig
+from lapo.config import LAPO_EXECUTION_PROFILES, STRATA_HOTROD_PROFILES, RuntimeConfig
 from lapo.core.terminal_runner import TerminalApprovalRequest
 from lapo.events import EventType, OrchestratorEvent
 from lapo.models import PhaseDefinition, VerificationSuiteResult, read_json_safe
@@ -149,9 +149,9 @@ def _load_config_from_args(args: argparse.Namespace) -> Tuple[RuntimeConfig, Opt
 
     profile_name = getattr(args, "profile", None)
     if profile_name:
-        prof = STRATA_HOTROD_PROFILES.get(profile_name)
+        prof = LAPO_EXECUTION_PROFILES.get(profile_name)
         if not prof:
-            raise RuntimeError(f"Unknown HotRod profile: {profile_name}")
+            raise RuntimeError(f"Unknown LAPO Execution Profile: {profile_name}")
         file_data["context_setting"] = prof["context_setting"]
         file_data["max_gen_tokens"] = prof["max_gen_tokens"]
         file_data["thought_watchdog_enabled"] = True
@@ -206,6 +206,10 @@ def _load_config_from_args(args: argparse.Namespace) -> Tuple[RuntimeConfig, Opt
             file_data[cfg_key] = target_val
 
     # 3. Structured TerminalConfig overrides (shared GUI/CLI validation)
+    if getattr(args, "reasoning_effort", None) is not None:
+        file_data["reasoning_effort"] = args.reasoning_effort
+    if getattr(args, "reasoning_budget_tokens", None) is not None:
+        file_data["reasoning_budget_tokens"] = args.reasoning_budget_tokens
     term_data: Dict[str, Any] = dict(file_data.get("terminal")) if isinstance(file_data.get("terminal"), dict) else {}
     if getattr(args, "terminal_profile", None):
         term_data["profile"] = args.terminal_profile

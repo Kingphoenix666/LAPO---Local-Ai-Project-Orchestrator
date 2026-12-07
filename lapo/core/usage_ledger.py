@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from lapo.adapters.strata_capabilities import normalize_strata_metrics
 from lapo.config import RuntimeConfig, format_token_count
 from lapo.events import EventBus, EventType
 
@@ -35,6 +36,7 @@ class UsageLedger:
         self.events = event_bus
         self.save_warning_count: int = 0
         self.last_save_error: Optional[str] = None
+        self._open_phase_telemetry: Optional[Dict[str, Any]] = None
         self.data: Dict[str, Any] = {
             "started_at": None,
             "ended_at": None,
@@ -70,6 +72,9 @@ class UsageLedger:
             "strata_expert_tier": None,
             "strata_conversation_cache": None,
             "system_hardware_snapshot": None,
+            "runtime_capabilities": None,
+            "normalized_metrics_end": None,
+            "phase_engine_telemetry": [],
             "known_blockers": [],
             "unverified_items": [],
         }
@@ -99,6 +104,7 @@ class UsageLedger:
         engine_version: Optional[str] = None,
         strata_metrics_snapshot: Optional[Dict[str, Any]] = None,
         component_versions: Optional[Dict[str, Optional[str]]] = None,
+        runtime_capabilities: Optional[Dict[str, Any]] = None,
     ) -> None:
         if not self.data.get("started_at"):
             self.data["started_at"] = utc_now_iso()
@@ -112,6 +118,8 @@ class UsageLedger:
             self.data["engine_version"] = engine_version
         if isinstance(component_versions, dict) and component_versions:
             self.data["component_versions"] = dict(component_versions)
+        if isinstance(runtime_capabilities, dict) and runtime_capabilities:
+            self.data["runtime_capabilities"] = dict(runtime_capabilities)
         if isinstance(strata_metrics_snapshot, dict) and self.data.get("strata_metrics_start") is None:
             totals = strata_metrics_snapshot.get("totals")
             if isinstance(totals, dict):
@@ -243,92 +251,388 @@ class UsageLedger:
         except (TypeError, ValueError):
             return None
 
+    @staticmethod
+    def _opt_num(d: Dict[str, Any], *keys: str) -> Optional[float]:
+        for k in keys:
+            val = d.get(k)
+            if val is not None and not isinstance(val, bool):
+                try:
+                    return float(val)
+                except (TypeError, ValueError):
+                    pass
+        return None
+    @staticmethod
+    def _opt_int(d: Dict[str, Any], *keys: str) -> Optional[int]:
+        for k in keys:
+            val = d.get(k)
+            if val is not None and not isinstance(val, bool):
+                try:
+                    return int(val)
+                except (TypeError, ValueError):
+                    pass
+        return None
+    @property
+    def open_phase_telemetry_id(self) -> Optional[int]:
+        if isinstance(self._open_phase_telemetry, dict):
+            return self._open_phase_telemetry.get("phase_id")
+        return None
+    def begin_phase_telemetry(
+        self,
+        phase_id: int,
+        phase_name: str,
+        strata_metrics_snapshot: Optional[Dict[str, Any]],
+        *,
+        capabilities: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Capture baseline normalized metrics snapshot at phase start (HR-02, low overhead)."""
+        norm = normalize_strata_metrics(strata_metrics_snapshot) if isinstance(strata_metrics_snapshot, dict) else None
+        caps = capabilities if isinstance(capabilities, dict) else (self.data.get("runtime_capabilities") or {})
+        self._open_phase_telemetry = {
+            "phase_id": int(phase_id),
+            "phase_name": str(phase_name),
+            "started_at": utc_now_iso(),
+            "start_norm": norm,
+            "engine_family": (
+                (norm.get("engine") or {}).get("engine_family")
+                if isinstance(norm, dict)
+                else None
+            ) or caps.get("engine_family") or "unknown",
+            "engine_version": (
+                (norm.get("engine") or {}).get("engine_version")
+                if isinstance(norm, dict)
+                else None
+            ) or self.data.get("engine_version"),
+            "model_id": caps.get("model_id") or self.data.get("active_model") or self.config.model_name,
+        }
+    def end_phase_telemetry(
+        self,
+        phase_id: int,
+        phase_name: str,
+        status: str,
+        strata_metrics_snapshot: Optional[Dict[str, Any]],
+        *,
+        capabilities: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Finalize per-phase telemetry with counter epoch-reset checks and distinct gauge sampling (HR-02)."""
+        open_rec = self._open_phase_telemetry
+        if isinstance(open_rec, dict) and open_rec.get("phase_id") == int(phase_id):
+            start_norm = open_rec.get("start_norm")
+            started_at = open_rec.get("started_at")
+            eng_family = open_rec.get("engine_family") or "unknown"
+            eng_version = open_rec.get("engine_version")
+            model_id = open_rec.get("model_id") or self.data.get("active_model") or self.config.model_name
+            self._open_phase_telemetry = None
+        else:
+            start_norm = None
+            started_at = None
+            caps = capabilities if isinstance(capabilities, dict) else (self.data.get("runtime_capabilities") or {})
+            eng_family = caps.get("engine_family") or "unknown"
+            eng_version = self.data.get("engine_version")
+            model_id = caps.get("model_id") or self.data.get("active_model") or self.config.model_name
+        end_norm = normalize_strata_metrics(strata_metrics_snapshot) if isinstance(strata_metrics_snapshot, dict) else None
+        if isinstance(end_norm, dict):
+            eng_dict = end_norm.get("engine") or {}
+            if eng_dict.get("engine_family") and eng_family == "unknown":
+                eng_family = str(eng_dict["engine_family"])
+            if eng_dict.get("engine_version") and not eng_version:
+                eng_version = str(eng_dict["engine_version"])
+        start_t = (start_norm.get("totals") or {}) if isinstance(start_norm, dict) else {}
+        end_t = (end_norm.get("totals") or {}) if isinstance(end_norm, dict) else {}
+        end_hw = (end_norm.get("hardware") or {}) if isinstance(end_norm, dict) else {}
+        end_live = (end_norm.get("live") or {}) if isinstance(end_norm, dict) else {}
+        end_req = (end_norm.get("request_summary") or {}) if isinstance(end_norm, dict) else {}
+        end_res = (end_norm.get("residency_summary") or {}) if isinstance(end_norm, dict) else {}
+        epoch_reset = False
+        can_delta = bool(start_t and end_t)
+        if can_delta:
+            s_since = start_t.get("since")
+            e_since = end_t.get("since")
+            if s_since is not None and e_since is not None and s_since != e_since:
+                epoch_reset = True
+            for ck in ("requests", "prompt_tokens", "prompt_tokens_reused", "output_tokens", "decode_ms", "drafts_offered", "drafts_accepted", "file_read_mb"):
+                sv = start_t.get(ck)
+                ev = end_t.get(ck)
+                if sv is not None and ev is not None and not isinstance(sv, bool) and not isinstance(ev, bool):
+                    if float(ev) < float(sv):
+                        epoch_reset = True
+                        break
+        if epoch_reset:
+            can_delta = False
+        def _delta_int(key: str) -> Optional[int]:
+            if not can_delta:
+                return None
+            sv = start_t.get(key)
+            ev = end_t.get(key)
+            if sv is None or ev is None or isinstance(sv, bool) or isinstance(ev, bool):
+                return None
+            return int(ev) - int(sv)
+        def _delta_float(key: str) -> Optional[float]:
+            if not can_delta:
+                return None
+            sv = start_t.get(key)
+            ev = end_t.get(key)
+            if sv is None or ev is None or isinstance(sv, bool) or isinstance(ev, bool):
+                return None
+            return round(float(ev) - float(sv), 3)
+        d_prompt = _delta_int("prompt_tokens")
+        d_reused = _delta_int("prompt_tokens_reused")
+        d_out = _delta_int("output_tokens")
+        d_dec_ms = _delta_float("decode_ms")
+        d_off = _delta_int("drafts_offered")
+        d_acc = _delta_int("drafts_accepted")
+        d_file_mb = _delta_float("file_read_mb")
+        weighted_tok_s = (
+            round(d_out / (d_dec_ms / 1000.0), 2)
+            if (d_out is not None and d_dec_ms is not None and d_dec_ms > 0)
+            else None
+        )
+        draft_accept_pct = (
+            round((d_acc / float(d_off)) * 100.0, 2)
+            if (d_acc is not None and d_off is not None and d_off > 0)
+            else None
+        )
+        # Gauges: always use latest sample, never subtract as monotonic counters
+        latest_hit_rate = self._opt_num(end_req, "latest_hit_rate", "hit_rate")
+        if latest_hit_rate is None:
+            latest_hit_rate = self._opt_num(end_live, "hit_rate")
+        if latest_hit_rate is None:
+            latest_hit_rate = self._opt_num(end_res, "hit_rate")
+        if latest_hit_rate is None:
+            latest_hit_rate = self._opt_num(end_t, "hit_rate")
+        pcie_share = self._opt_num(end_live, "pcie_share")
+        if pcie_share is None:
+            pcie_share = self._opt_num(end_res, "pcie_share")
+        if pcie_share is None:
+            pcie_share = self._opt_num(end_hw, "pcie_share")
+        if pcie_share is None:
+            pcie_share = self._opt_num(end_t, "pcie_share")
+        gpu_mem_sample = self._opt_int(end_hw, "gpu_mem_used_bytes")
+        gpu_util_sample = self._opt_num(end_hw, "gpu_util_pct")
+        ram_sample = self._opt_int(end_hw, "ram_used_bytes")
+        if start_norm is None and end_norm is None:
+            tel_status = "unavailable"
+        elif (not epoch_reset) and d_prompt is not None and d_out is not None and gpu_mem_sample is not None:
+            tel_status = "complete"
+        else:
+            tel_status = "partial"
+        entry: Dict[str, Any] = {
+            "phase_id": int(phase_id),
+            "phase_name": str(phase_name),
+            "phase_status": str(status),
+            "started_at": started_at,
+            "ended_at": utc_now_iso(),
+            "engine_family": eng_family,
+            "engine_version": eng_version,
+            "model_id": model_id,
+            "prompt_tokens_delta": d_prompt,
+            "prompt_tokens_reused_delta": d_reused,
+            "output_tokens_delta": d_out,
+            "weighted_decode_tok_s": weighted_tok_s,
+            "draft_accept_pct": draft_accept_pct,
+            "latest_hit_rate": round(latest_hit_rate, 4) if latest_hit_rate is not None else None,
+            "pcie_share": round(pcie_share, 4) if pcie_share is not None else None,
+            "gpu_mem_sample_bytes": gpu_mem_sample,
+            "gpu_util_sample_pct": round(gpu_util_sample, 2) if gpu_util_sample is not None else None,
+            "ram_sample_bytes": ram_sample,
+            "file_read_mb_delta": d_file_mb,
+            "epoch_reset": epoch_reset,
+            "telemetry_status": tel_status,
+        }
+        entries = self.data.setdefault("phase_engine_telemetry", [])
+        if isinstance(entries, list):
+            entries.append(entry)
+        self.save()
+        return entry
     def record_strata_metrics_end(self, strata_metrics_snapshot: Optional[Dict[str, Any]]) -> None:
         if not isinstance(strata_metrics_snapshot, dict):
             return
+        norm_end = normalize_strata_metrics(strata_metrics_snapshot)
+        if norm_end is not None:
+            self.data["normalized_metrics_end"] = norm_end
         end_t = strata_metrics_snapshot.get("totals")
-        if not isinstance(end_t, dict):
-            return
-        self.data["strata_metrics_end"] = dict(end_t)
-        start_t = self.data.get("strata_metrics_start") or {}
-        if not isinstance(start_t, dict):
-            start_t = {}
-        same_epoch = (start_t.get("since") == end_t.get("since")) and (end_t.get("requests", 0) >= start_t.get("requests", 0))
-        base = start_t if same_epoch else {}
-
-        d_prompt = max(0, int(end_t.get("prompt_tokens") or 0) - int(base.get("prompt_tokens") or 0))
-        d_reused = max(0, int(end_t.get("reused") or 0) - int(base.get("reused") or 0))
-        d_read = max(0, d_prompt - d_reused)
-        d_out = max(0, int(end_t.get("output_tokens") or 0) - int(base.get("output_tokens") or 0))
-        d_dec_ms = max(0.0, float(end_t.get("decode_ms") or 0.0) - float(base.get("decode_ms") or 0.0))
-        d_off = max(0, int(end_t.get("drafts_offered") or 0) - int(base.get("drafts_offered") or 0))
-        d_acc = max(0, int(end_t.get("drafts_accepted") or 0) - int(base.get("drafts_accepted") or 0))
-
-        self.data["drafts_offered"] = d_off
-        self.data["drafts_accepted"] = d_acc
-        self.data["strata_telemetry_delta"] = {
-            "epoch_reset": not same_epoch and bool(start_t),
-            "prompt_tokens": d_prompt,
-            "prompt_tokens_read": d_read,
-            "prompt_tokens_reused": d_reused,
-            "prompt_reuse_pct": round((d_reused / float(d_prompt)) * 100.0, 2) if d_prompt > 0 else None,
-            "output_tokens": d_out,
-            "weighted_decode_tok_s": round(d_out / (d_dec_ms / 1000.0), 2) if d_dec_ms > 0 else None,
-            "drafts_offered": d_off,
-            "drafts_accepted": d_acc,
-            "draft_accept_pct": round((d_acc / float(d_off)) * 100.0, 2) if d_off > 0 else None,
-        }
-
-        eng = strata_metrics_snapshot.get("engine") if isinstance(strata_metrics_snapshot.get("engine"), dict) else {}
-        self.data["strata_expert_tier"] = {
-            "expert_slots": eng.get("expert_slots"),
-            "experts_total": eng.get("experts"),
-            "expert_cache_mib": eng.get("expert_cache_mib"),
-            "drafting": eng.get("drafting"),
-            "kv_quant": eng.get("kv"),
-            "ram_blobs_delta": self._counter_delta_opt(end_t, base, "ram_blobs"),
-            "file_blobs_delta": self._counter_delta_opt(end_t, base, "file_blobs"),
-            "file_mb_delta": self._counter_delta_opt(end_t, base, "file_mb", as_float=True),
-            "hit_rate": self._gauge_opt(end_t, "hit_rate"),
-            "pcie_share": self._gauge_opt(end_t, "pcie_share"),
-        }
-
+        if isinstance(end_t, dict):
+            self.data["strata_metrics_end"] = dict(end_t)
+            start_t = self.data.get("strata_metrics_start") or {}
+            if not isinstance(start_t, dict):
+                start_t = {}
+            s_req = self._opt_int(start_t, "requests") or 0
+            e_req = self._opt_int(end_t, "requests") or 0
+            same_epoch = (start_t.get("since") == end_t.get("since")) and (e_req >= s_req)
+            base = start_t if same_epoch else {}
+            e_prompt = self._opt_int(end_t, "prompt_tokens") or 0
+            b_prompt = self._opt_int(base, "prompt_tokens") or 0
+            e_reused = self._opt_int(end_t, "reused", "prompt_tokens_reused", "reused_tokens") or 0
+            b_reused = self._opt_int(base, "reused", "prompt_tokens_reused", "reused_tokens") or 0
+            e_out = self._opt_int(end_t, "output_tokens", "completion_tokens") or 0
+            b_out = self._opt_int(base, "output_tokens", "completion_tokens") or 0
+            e_dec_ms = self._opt_num(end_t, "decode_ms") or 0.0
+            b_dec_ms = self._opt_num(base, "decode_ms") or 0.0
+            e_off = self._opt_int(end_t, "drafts_offered") or 0
+            b_off = self._opt_int(base, "drafts_offered") or 0
+            e_acc = self._opt_int(end_t, "drafts_accepted") or 0
+            b_acc = self._opt_int(base, "drafts_accepted") or 0
+            d_prompt = max(0, e_prompt - b_prompt)
+            d_reused = max(0, e_reused - b_reused)
+            d_read = max(0, d_prompt - d_reused)
+            d_out = max(0, e_out - b_out)
+            d_dec_ms = max(0.0, e_dec_ms - b_dec_ms)
+            d_off = max(0, e_off - b_off)
+            d_acc = max(0, e_acc - b_acc)
+            self.data["drafts_offered"] = d_off
+            self.data["drafts_accepted"] = d_acc
+            self.data["strata_telemetry_delta"] = {
+                "epoch_reset": not same_epoch and bool(start_t),
+                "prompt_tokens": d_prompt,
+                "prompt_tokens_read": d_read,
+                "prompt_tokens_reused": d_reused,
+                "prompt_reuse_pct": round((d_reused / float(d_prompt)) * 100.0, 2) if d_prompt > 0 else None,
+                "output_tokens": d_out,
+                "weighted_decode_tok_s": round(d_out / (d_dec_ms / 1000.0), 2) if d_dec_ms > 0 else None,
+                "drafts_offered": d_off,
+                "drafts_accepted": d_acc,
+                "draft_accept_pct": round((d_acc / float(d_off)) * 100.0, 2) if d_off > 0 else None,
+            }
+            eng = strata_metrics_snapshot.get("engine") if isinstance(strata_metrics_snapshot.get("engine"), dict) else {}
+            file_mb_delta = self._counter_delta_opt(end_t, base, "file_mb", as_float=True)
+            if file_mb_delta is None:
+                file_mb_delta = self._counter_delta_opt(end_t, base, "file_read_mb", as_float=True)
+            if file_mb_delta is None:
+                file_mb_delta = self._counter_delta_opt(end_t, base, "ssd_read_mb", as_float=True)
+            norm_res = (norm_end.get("residency_summary") or {}) if isinstance(norm_end, dict) else {}
+            norm_req = (norm_end.get("request_summary") or {}) if isinstance(norm_end, dict) else {}
+            hit_rate = self._gauge_opt(end_t, "hit_rate")
+            if hit_rate is None:
+                hit_rate = self._opt_num(norm_req, "latest_hit_rate", "hit_rate") or self._opt_num(norm_res, "hit_rate")
+            pcie_share = self._gauge_opt(end_t, "pcie_share")
+            if pcie_share is None:
+                pcie_share = self._opt_num(norm_res, "pcie_share")
+            self.data["strata_expert_tier"] = {
+                "expert_slots": eng.get("expert_slots"),
+                "experts_total": eng.get("experts"),
+                "expert_cache_mib": eng.get("expert_cache_mib") if "expert_cache_mib" in eng else eng.get("cache_mb"),
+                "drafting": eng.get("drafting") if "drafting" in eng else eng.get("drafter"),
+                "kv_quant": eng.get("kv") if "kv" in eng else eng.get("kv_type"),
+                "ram_blobs_delta": self._counter_delta_opt(end_t, base, "ram_blobs"),
+                "file_blobs_delta": self._counter_delta_opt(end_t, base, "file_blobs"),
+                "file_mb_delta": file_mb_delta,
+                "hit_rate": round(hit_rate, 4) if hit_rate is not None else None,
+                "pcie_share": round(pcie_share, 4) if pcie_share is not None else None,
+            }
+            if d_prompt > 0:
+                self.data["prompt_tokens_read"] = d_read
+                self.data["prompt_tokens_reused"] = d_reused
         cc = strata_metrics_snapshot.get("conversation_cache")
         if isinstance(cc, dict):
             self.data["strata_conversation_cache"] = {
                 "enabled": cc.get("enabled"),
-                "budget_mib": cc.get("budget_mib"),
+                "budget_mib": cc.get("budget_mib") if "budget_mib" in cc else cc.get("budget"),
                 "slots": cc.get("slots"),
                 "parks": cc.get("parks"),
                 "restores": cc.get("restores"),
                 "evictions": cc.get("evictions"),
                 "reused_tokens": cc.get("reused_tokens"),
             }
-
-        hw = strata_metrics_snapshot.get("hardware") if isinstance(strata_metrics_snapshot.get("hardware"), dict) else {}
-        hws = strata_metrics_snapshot.get("hardware_static") if isinstance(strata_metrics_snapshot.get("hardware_static"), dict) else {}
-        if hw or hws:
+        norm_hw = (norm_end.get("hardware") or {}) if isinstance(norm_end, dict) else {}
+        if norm_hw:
             self.data["system_hardware_snapshot"] = {
                 "source": "strata_metrics_hardware",
-                "gpu_name": hws.get("gpu_name"),
-                "cpu_name": hws.get("cpu_name"),
-                "gpu_mem_used_bytes": hw.get("gpu_mem_used"),
-                "gpu_mem_total_bytes": hw.get("gpu_mem_total"),
-                "gpu_util_pct": hw.get("gpu_util"),
-                "gpu_temp_c": hw.get("gpu_temp"),
-                "gpu_pcie_gen": hw.get("gpu_pcie_gen"),
-                "gpu_pcie_gen_max": hw.get("gpu_pcie_gen_max"),
-                "ram_used_bytes": hw.get("ram_used"),
-                "ram_total_bytes": hw.get("ram_total"),
-                "disk_read_mb": hw.get("disk_read_mb"),
-                "disk_write_mb": hw.get("disk_write_mb"),
+                "gpu_name": norm_hw.get("gpu_name"),
+                "cpu_name": norm_hw.get("cpu_name"),
+                "gpu_mem_used_bytes": self._opt_int(norm_hw, "gpu_mem_used_bytes"),
+                "gpu_mem_total_bytes": self._opt_int(norm_hw, "gpu_mem_total_bytes"),
+                "gpu_util_pct": self._opt_num(norm_hw, "gpu_util_pct"),
+                "gpu_temp_c": self._opt_num(norm_hw, "gpu_temp_c"),
+                "gpu_pcie_gen": self._opt_int(norm_hw, "gpu_pcie_gen"),
+                "gpu_pcie_gen_max": self._opt_int(norm_hw, "gpu_pcie_gen_max"),
+                "ram_used_bytes": self._opt_int(norm_hw, "ram_used_bytes"),
+                "ram_total_bytes": self._opt_int(norm_hw, "ram_total_bytes"),
+                "disk_read_mb": self._opt_num(norm_hw, "disk_read_mb", "file_read_mb"),
+                "disk_write_mb": self._opt_num(norm_hw, "disk_write_mb"),
             }
-
-        if d_prompt > 0:
-            self.data["prompt_tokens_read"] = d_read
-            self.data["prompt_tokens_reused"] = d_reused
         self.save()
-
+    def build_inference_engine_summary(self) -> Dict[str, Any]:
+        """Compact resource, runtime observation, and bottleneck summary (HR-03 & HR-04)."""
+        caps = self.data.get("runtime_capabilities") if isinstance(self.data.get("runtime_capabilities"), dict) else {}
+        norm = self.data.get("normalized_metrics_end") if isinstance(self.data.get("normalized_metrics_end"), dict) else {}
+        delta = self.data.get("strata_telemetry_delta") if isinstance(self.data.get("strata_telemetry_delta"), dict) else None
+        expert = self.data.get("strata_expert_tier") if isinstance(self.data.get("strata_expert_tier"), dict) else None
+        cc = self.data.get("strata_conversation_cache") if isinstance(self.data.get("strata_conversation_cache"), dict) else None
+        hw = self.data.get("system_hardware_snapshot") if isinstance(self.data.get("system_hardware_snapshot"), dict) else None
+        phase_tels = self.data.get("phase_engine_telemetry") if isinstance(self.data.get("phase_engine_telemetry"), list) else []
+        unavail_phases = sum(
+            1 for item in phase_tels if isinstance(item, dict) and item.get("telemetry_status") == "unavailable"
+        )
+        eng_norm = norm.get("engine") if isinstance(norm.get("engine"), dict) else {}
+        live_norm = norm.get("live") if isinstance(norm.get("live"), dict) else {}
+        res_norm = norm.get("residency_summary") if isinstance(norm.get("residency_summary"), dict) else {}
+        tl_norm = norm.get("timeline_summary") if isinstance(norm.get("timeline_summary"), dict) else {}
+        has_any = bool(delta or expert or cc or hw or norm)
+        if not has_any:
+            availability = "unavailable"
+        elif delta and hw:
+            availability = "complete"
+        else:
+            availability = "partial"
+        observations: List[str] = []
+        if not has_any:
+            observations.append("Engine `/metrics` telemetry was unavailable during this session (not zero usage).")
+        else:
+            if hw is None:
+                observations.append("Hardware telemetry was unavailable from `/metrics` (missing does not imply zero usage).")
+            if delta and delta.get("prompt_reuse_pct") is not None and float(delta["prompt_reuse_pct"]) >= 40.0:
+                observations.append(
+                    f"Observed {delta['prompt_reuse_pct']}% prompt reuse, which correlates with effective prefix/conversation cache reuse."
+                )
+            file_mb = expert.get("file_mb_delta") if isinstance(expert, dict) else None
+            dec_tok_s = delta.get("weighted_decode_tok_s") if isinstance(delta, dict) else None
+            if file_mb is not None and float(file_mb) >= 512.0 and dec_tok_s is not None and float(dec_tok_s) <= 10.0:
+                observations.append(
+                    f"High storage read activity ({file_mb} MB) alongside {dec_tok_s} tok/s decode may indicate possible storage/PCIe pressure."
+                )
+            if delta and delta.get("epoch_reset"):
+                observations.append("Observed an engine metrics epoch reset (`since` changed); counter deltas reflect post-reset activity only.")
+        observed_runtime = {
+            "drafting": eng_norm.get("drafting") if "drafting" in eng_norm else (expert.get("drafting") if isinstance(expert, dict) else None),
+            "loop": eng_norm.get("loop") if "loop" in eng_norm else eng_norm.get("loop_enabled"),
+            "loop_passes": eng_norm.get("loop_passes"),
+            "batch_slots_count": live_norm.get("slots_count"),
+            "live_state": live_norm.get("state"),
+        }
+        return {
+            "telemetry_source": "strata_metrics" if has_any else "unavailable",
+            "availability": availability,
+            "engine_family": eng_norm.get("engine_family") or caps.get("engine_family") or "unknown",
+            "engine_version": self.data.get("engine_version") or eng_norm.get("engine_version"),
+            "model_id": caps.get("model_id") or self.data.get("active_model"),
+            "observed_runtime": observed_runtime,
+            "measured_totals": {
+                "prompt_tokens": delta.get("prompt_tokens") if delta else None,
+                "prompt_tokens_reused": delta.get("prompt_tokens_reused") if delta else None,
+                "prompt_reuse_pct": delta.get("prompt_reuse_pct") if delta else None,
+                "output_tokens": delta.get("output_tokens") if delta else None,
+                "weighted_decode_tok_s": delta.get("weighted_decode_tok_s") if delta else None,
+                "draft_accept_pct": delta.get("draft_accept_pct") if delta else None,
+            },
+            "expert_cache": {
+                "hit_rate": expert.get("hit_rate") if expert else None,
+                "pcie_share": expert.get("pcie_share") if expert else None,
+                "file_read_mb_delta": expert.get("file_mb_delta") if expert else None,
+            },
+            "hardware_sample": {
+                "gpu_mem_used_bytes": hw.get("gpu_mem_used_bytes") if hw else None,
+                "gpu_mem_total_bytes": hw.get("gpu_mem_total_bytes") if hw else None,
+                "gpu_util_pct": hw.get("gpu_util_pct") if hw else None,
+                "gpu_temp_c": hw.get("gpu_temp_c") if hw else None,
+                "ram_used_bytes": hw.get("ram_used_bytes") if hw else None,
+                "ram_total_bytes": hw.get("ram_total_bytes") if hw else None,
+            } if hw else None,
+            "conversation_cache": cc,
+            "residency_summary": res_norm or None,
+            "timeline_summary": tl_norm or None,
+            "phases_tracked": len(phase_tels),
+            "phases_with_unavailable_telemetry": unavail_phases,
+            "observations": observations,
+        }
     def record_error(self, message: str) -> None:
         self.data["error_count"] += 1
         blockers = self.data.setdefault("known_blockers", [])
@@ -420,6 +724,9 @@ class UsageLedger:
             "expert_tier_activity": self.data.get("strata_expert_tier"),
             "conversation_cache": self.data.get("strata_conversation_cache"),
             "system_resource_usage": self.data.get("system_hardware_snapshot"),
+            "runtime_capabilities": self.data.get("runtime_capabilities") or {},
+            "phase_engine_telemetry": list(self.data.get("phase_engine_telemetry") or []),
+            "inference_engine_summary": self.build_inference_engine_summary(),
             "phases": phase_reports,
             "files_created_or_modified": sorted(all_modified),
             "locked_files": locked_files,
@@ -457,6 +764,16 @@ class UsageLedger:
             f"- **Retries / Errors:** {self.data['retry_count']} / {self.data['error_count']}",
             f"- **Thought Watchdog Triggers:** {int(self.data.get('thought_watchdog_triggers') or 0)}",
             f"- **History Chars Compacted (Append-Only Hygiene):** {int(self.data.get('history_chars_compacted') or 0):,}",
+            "",
+            "## Inference Engine & Resource Summary",
+            f"- **Telemetry Availability:** `{report_obj['inference_engine_summary']['availability']}` (source: `{report_obj['inference_engine_summary']['telemetry_source']}`)",
+            f"- **Engine Family / Version:** `{report_obj['inference_engine_summary']['engine_family']}` / `{report_obj['inference_engine_summary']['engine_version'] or 'unknown'}`",
+            f"- **Measured Weighted Decode:** `{report_obj['inference_engine_summary']['measured_totals']['weighted_decode_tok_s'] if report_obj['inference_engine_summary']['measured_totals']['weighted_decode_tok_s'] is not None else 'unavailable'}` tok/s | "
+            f"**Prompt Reuse:** `{report_obj['inference_engine_summary']['measured_totals']['prompt_reuse_pct'] if report_obj['inference_engine_summary']['measured_totals']['prompt_reuse_pct'] is not None else 'unavailable'}`% | "
+            f"**Draft Accept:** `{report_obj['inference_engine_summary']['measured_totals']['draft_accept_pct'] if report_obj['inference_engine_summary']['measured_totals']['draft_accept_pct'] is not None else 'unavailable'}`%",
+            f"- **Expert Cache Hit Rate / PCIe Share:** `{report_obj['inference_engine_summary']['expert_cache']['hit_rate'] if report_obj['inference_engine_summary']['expert_cache']['hit_rate'] is not None else 'unavailable'}` / `{report_obj['inference_engine_summary']['expert_cache']['pcie_share'] if report_obj['inference_engine_summary']['expert_cache']['pcie_share'] is not None else 'unavailable'}`",
+            f"- **Phases with Unavailable Telemetry:** {report_obj['inference_engine_summary']['phases_with_unavailable_telemetry']}/{report_obj['inference_engine_summary']['phases_tracked']}",
+            *([f"- **Observation:** {obs}" for obs in report_obj['inference_engine_summary']['observations']]),
             "",
             "## Phase-by-Phase Results",
         ]

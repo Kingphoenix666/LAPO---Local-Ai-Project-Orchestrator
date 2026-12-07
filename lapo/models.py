@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
 def utc_now_iso() -> str:
@@ -110,6 +110,121 @@ class ModelInfo:
 
 
 SUPPORTED_PHASE_MODES = ("implement", "audit", "verify")
+SUPPORTED_REASONING_EFFORTS: Tuple[str, ...] = ("none", "low", "medium", "high", "xhigh")
+CAPABILITY_SUPPORTED = "supported"
+CAPABILITY_UNSUPPORTED = "unsupported"
+CAPABILITY_UNKNOWN = "unknown"
+CLI_AVAILABLE = "available"
+CLI_UNAVAILABLE = "unavailable"
+DEFAULT_CAPABILITY_KEYS: Tuple[str, ...] = (
+    "chat_completions",
+    "tool_calls",
+    "vision",
+    "reasoning_effort",
+    "reasoning_budget",
+    "drafting",
+    "loop",
+    "loop_per_request",
+    "batch",
+    "metrics_json",
+    "model_scan_cli",
+)
+def normalize_reasoning_effort(raw: Any) -> Optional[str]:
+    """Validate reasoning_effort; None/""/"inherit" collapse to None (never sent to HTTP)."""
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, str):
+        raise ValueError(
+            f"Invalid reasoning_effort {raw!r}. Must be one of {SUPPORTED_REASONING_EFFORTS} or 'inherit'/None."
+        )
+    cleaned = raw.strip().lower()
+    if not cleaned or cleaned == "inherit":
+        return None
+    if cleaned not in SUPPORTED_REASONING_EFFORTS:
+        raise ValueError(
+            f"Invalid reasoning_effort {raw!r}. Must be one of {SUPPORTED_REASONING_EFFORTS} or 'inherit'/None."
+        )
+    return cleaned
+def normalize_reasoning_budget_tokens(raw: Any) -> Optional[int]:
+    """Validate reasoning_budget_tokens; accepts None or non-negative int (0 stays explicit 0)."""
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise ValueError(
+            f"Invalid reasoning_budget_tokens {raw!r}. Must be None or a non-negative integer."
+        )
+    if raw < 0:
+        raise ValueError(f"Invalid reasoning_budget_tokens {raw!r}. Must be >= 0.")
+    return raw
+def resolve_reasoning_policy(
+    *,
+    global_effort: Optional[str] = None,
+    global_budget_tokens: Optional[int] = None,
+    phase_effort: Optional[str] = None,
+    phase_budget_tokens: Optional[int] = None,
+) -> Tuple[Optional[str], Optional[int]]:
+    """Resolve effective (reasoning_effort, reasoning_budget_tokens); explicit phase overrides global."""
+    g_eff = normalize_reasoning_effort(global_effort)
+    g_bud = normalize_reasoning_budget_tokens(global_budget_tokens)
+    p_eff = normalize_reasoning_effort(phase_effort)
+    p_bud = normalize_reasoning_budget_tokens(phase_budget_tokens)
+    return (
+        p_eff if p_eff is not None else g_eff,
+        p_bud if p_bud is not None else g_bud,
+    )
+def default_capabilities_map() -> Dict[str, str]:
+    return {k: CAPABILITY_UNKNOWN for k in DEFAULT_CAPABILITY_KEYS}
+@dataclass
+class RuntimeCapabilities:
+    """Normalized tri-state capability summary for the connected inference runtime."""
+    provider: str = "unknown"
+    model_id: str = ""
+    engine_family: str = "unknown"
+    model_source: str = "unknown"
+    backend: str = "unknown"
+    capabilities: Dict[str, str] = field(default_factory=default_capabilities_map)
+    capability_sources: Dict[str, str] = field(default_factory=dict)
+    raw_metadata: Dict[str, Any] = field(default_factory=dict)
+    def set_capability(self, key: str, state: str, source: Optional[str] = None) -> None:
+        self.capabilities[key] = state
+        if source:
+            self.capability_sources[key] = source
+    def get_capability(self, key: str) -> str:
+        return self.capabilities.get(key, CAPABILITY_UNKNOWN)
+    def to_dict(self, *, include_raw: bool = False) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "provider": self.provider,
+            "model_id": self.model_id,
+            "engine_family": self.engine_family,
+            "model_source": self.model_source,
+            "backend": self.backend,
+            "capabilities": dict(self.capabilities),
+            "capability_sources": dict(self.capability_sources),
+        }
+        if include_raw:
+            payload["raw_metadata"] = dict(self.raw_metadata)
+        return payload
+    @classmethod
+    def from_dict(cls, data: Optional[Dict[str, Any]]) -> "RuntimeCapabilities":
+        if not isinstance(data, dict):
+            return cls()
+        caps = default_capabilities_map()
+        raw_caps = data.get("capabilities")
+        if isinstance(raw_caps, dict):
+            for k, v in raw_caps.items():
+                caps[str(k)] = str(v)
+        sources = data.get("capability_sources")
+        raw_meta = data.get("raw_metadata")
+        return cls(
+            provider=str(data.get("provider") or "unknown"),
+            model_id=str(data.get("model_id") or ""),
+            engine_family=str(data.get("engine_family") or "unknown"),
+            model_source=str(data.get("model_source") or "unknown"),
+            backend=str(data.get("backend") or "unknown"),
+            capabilities=caps,
+            capability_sources=dict(sources) if isinstance(sources, dict) else {},
+            raw_metadata=dict(raw_meta) if isinstance(raw_meta, dict) else {},
+        )
 
 
 class PhaseStatus(str, Enum):
@@ -133,9 +248,13 @@ class PhaseDefinition:
     locked_outputs: List[str] = field(default_factory=list)
     declared_dependencies: Dict[str, List[str]] = field(default_factory=dict)
     verification_history: List[Dict[str, Any]] = field(default_factory=list)
+    reasoning_effort: Optional[str] = None
+    reasoning_budget_tokens: Optional[int] = None
     summary: str = ""
     completed_at: Optional[str] = None
-
+    def __post_init__(self) -> None:
+        self.reasoning_effort = normalize_reasoning_effort(self.reasoning_effort)
+        self.reasoning_budget_tokens = normalize_reasoning_budget_tokens(self.reasoning_budget_tokens)
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
@@ -153,6 +272,8 @@ class PhaseDefinition:
             locked_outputs=list(data.get("locked_outputs", [])),
             declared_dependencies=dict(data.get("declared_dependencies", {})),
             verification_history=list(data.get("verification_history", [])),
+            reasoning_effort=data.get("reasoning_effort"),
+            reasoning_budget_tokens=data.get("reasoning_budget_tokens"),
             summary=str(data.get("summary", "")),
             completed_at=data.get("completed_at"),
         )

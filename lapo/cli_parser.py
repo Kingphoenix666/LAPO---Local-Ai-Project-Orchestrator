@@ -10,7 +10,9 @@ from lapo import __version__
 from lapo.config import (
     DEFAULT_API_BASE_URL,
     DEFAULT_API_KEY,
+    LAPO_EXECUTION_PROFILES,
     STRATA_HOTROD_PROFILES,
+    SUPPORTED_REASONING_EFFORTS,
     SUPPORTED_BACKUP_STORAGE_MODES,
     SUPPORTED_BACKUP_UNITS,
     SUPPORTED_LOCKED_FILE_POLICIES,
@@ -50,8 +52,21 @@ def _add_exec_args(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument(
         "--profile",
-        choices=sorted(STRATA_HOTROD_PROFILES.keys()),
-        help="Apply a verified Strata-HotRod profile (explicit CLI flags override profile defaults)",
+        choices=sorted(LAPO_EXECUTION_PROFILES.keys()),
+        help=(
+            "Apply a LAPO Execution Profile (sets LAPO-side context/output budgets & safeguards only; "
+            "does not launch or configure Strata/HotRod)"
+        ),
+    )
+    p.add_argument(
+        "--reasoning-effort",
+        choices=("inherit",) + SUPPORTED_REASONING_EFFORTS,
+        help="Optional model reasoning_effort request control (inherit = omit/use model default)",
+    )
+    p.add_argument(
+        "--reasoning-budget-tokens",
+        type=int,
+        help="Optional model reasoning_budget_tokens request control (non-negative int; 0 is explicit)",
     )
     p.add_argument(
         "--thought-watchdog-max-chars",
@@ -141,8 +156,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_models = sub.add_parser("models", help="List installed Strata models and active API models.")
     p_models.add_argument("--url", default=DEFAULT_API_BASE_URL, help="API Base URL (e.g. http://127.0.0.1:5678/v1)")
     p_models.add_argument("--api-key", default=DEFAULT_API_KEY)
+    p_scan = sub.add_parser(
+        "scan-model",
+        help="Read-only diagnostic: inspect local model files via `strata scan <path> --output json`.",
+    )
+    p_scan.add_argument("path", help="Local model file or folder path to inspect")
+    p_scan.add_argument("--timeout", type=int, default=30, help="Scan timeout in seconds (default: 30)")
+    p_scan.add_argument("--json", action="store_true", help="Output scan diagnostic as JSON")
 
-    p_profiles = sub.add_parser("profiles", help="List verified Strata-HotRod performance profiles.")
+    p_profiles = sub.add_parser("profiles", help="List LAPO Execution Profiles (LAPO-side presets; engine flags are reference only).")
     p_profiles.add_argument("--json", action="store_true", help="Output profiles as JSON")
 
     p_settings = sub.add_parser("settings", help="Inspect and validate shared user & project settings.")

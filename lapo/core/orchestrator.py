@@ -53,7 +53,7 @@ from lapo.core.multimodal import VISION_UNAVAILABLE, VISION_UNKNOWN
 from lapo.core.verification_cache import VisualEvidenceStore, build_model_cache_identity
 from lapo.events import EventBus, EventType
 from lapo.models import atomic_write_json, read_json_safe
-from lapo.models import PhaseDefinition, VerificationSuiteResult, utc_now_iso
+from lapo.models import PhaseDefinition, VerificationSuiteResult, resolve_reasoning_policy, utc_now_iso
 from lapo.tools.inline_file_writer import extract_text_tool_calls
 from lapo.tools.workspace_tools import TOOLS_SCHEMA, WorkspaceTools
 
@@ -516,10 +516,27 @@ class ProjectOrchestrator:
             raise RuntimeError("No target model selected and server returned no active models.")
 
         self.context_manager.update_detected_capacity(inspection.detected_context_tokens)
+        if (
+            self.config.context_setting != "auto"
+            and inspection.detected_context_tokens
+            and int(self.config.context_setting) > int(inspection.detected_context_tokens)
+        ):
+            self.events.emit(
+                EventType.LOG,
+                f"[CONTEXT WARNING] Configured/profile context_setting ({self.config.context_setting:,}) "
+                f"exceeds detected server context capacity ({inspection.detected_context_tokens:,}). "
+                f"Using actual detected capacity ({self.context_manager.effective_ceiling:,}) for context budgeting.",
+                level="warning",
+            )
+        start_metrics = self.adapter.fetch_strata_metrics()
+        self._initial_metrics_snapshot = start_metrics
+        caps_dict = inspection.capabilities.to_dict() if hasattr(inspection, "capabilities") and inspection.capabilities is not None else None
         self.usage_ledger.mark_started(
             detected_ctx=inspection.detected_context_tokens,
             engine_version=inspection.engine_version,
-            strata_metrics_snapshot=self.adapter.fetch_strata_metrics(),
+            strata_metrics_snapshot=start_metrics,
+            component_versions=getattr(inspection, "component_versions", None),
+            runtime_capabilities=caps_dict,
         )
         vis_cap = getattr(inspection, "vision_capability", VISION_UNKNOWN)
         vis_src = getattr(inspection, "vision_source", None) or "unknown"
@@ -557,6 +574,16 @@ class ProjectOrchestrator:
             init_session_messages(self, resume=resume)
 
             active = self.phase_manager.get_active_phase()
+            tracked_phase_id = active.id
+            tracked_phase_name = active.name
+            try:
+                self.usage_ledger.begin_phase_telemetry(
+                    active.id,
+                    active.name,
+                    getattr(self, "_initial_metrics_snapshot", None),
+                )
+            except Exception:
+                pass
             self.events.emit(
                 EventType.PHASE_CHANGED,
                 f"Active Phase {active.id}/{len(plan.phases)}: {active.name}",
@@ -600,6 +627,13 @@ class ProjectOrchestrator:
                         level="warning",
                     )
 
+                current_active = self.phase_manager.get_active_phase()
+                eff_effort, eff_budget = resolve_reasoning_policy(
+                    global_effort=self.config.reasoning_effort,
+                    global_budget_tokens=self.config.reasoning_budget_tokens,
+                    phase_effort=getattr(current_active, "reasoning_effort", None),
+                    phase_budget_tokens=getattr(current_active, "reasoning_budget_tokens", None),
+                )
                 result = self.adapter.chat_completion(
                     messages=self._messages,
                     max_tokens=self.context_manager.compute_dynamic_max_tokens(active_tokens, for_compaction=awaiting_compaction),
@@ -607,6 +641,8 @@ class ProjectOrchestrator:
                     stream=True,
                     stop_event=self._stop_event,
                     allow_thought_watchdog=not awaiting_compaction,
+                    reasoning_effort=eff_effort,
+                    reasoning_budget_tokens=eff_budget,
                 )
                 if result.was_stopped:
                     self.events.emit(EventType.STATUS, "Execution stopped cleanly by user.", level="warning")
@@ -767,6 +803,26 @@ class ProjectOrchestrator:
                     awaiting_compaction = True
                     compaction_prev_tokens = effective_post_tokens
 
+                try:
+                    post_active = self.phase_manager.get_active_phase()
+                    if self._project_finished or post_active.id != tracked_phase_id:
+                        boundary_snap = self.adapter.fetch_strata_metrics()
+                        self.usage_ledger.end_phase_telemetry(
+                            tracked_phase_id,
+                            tracked_phase_name,
+                            "completed",
+                            boundary_snap,
+                        )
+                        if not self._project_finished:
+                            tracked_phase_id = post_active.id
+                            tracked_phase_name = post_active.name
+                            self.usage_ledger.begin_phase_telemetry(
+                                tracked_phase_id,
+                                tracked_phase_name,
+                                boundary_snap,
+                            )
+                except Exception:
+                    pass
                 self.recovery_manager.save_journal(self._messages)
                 if not awaiting_compaction:
                     self._maybe_run_periodic_backup()
@@ -808,6 +864,18 @@ class ProjectOrchestrator:
 
             return finalize_session_reports(self)
         except Exception as err:
+            try:
+                open_pid = self.usage_ledger.open_phase_telemetry_id
+                if open_pid is not None and self.phase_manager.plan is not None:
+                    p_obj = self.phase_manager.plan.get_phase(open_pid)
+                    self.usage_ledger.end_phase_telemetry(
+                        open_pid,
+                        p_obj.name if p_obj else f"Phase {open_pid}",
+                        "failed",
+                        self.adapter.fetch_strata_metrics(),
+                    )
+            except Exception:
+                pass
             self.usage_ledger.record_error(str(err))
             self.events.emit(EventType.ERROR, f"[ORCHESTRATOR ERROR] {err}", level="error")
             raise

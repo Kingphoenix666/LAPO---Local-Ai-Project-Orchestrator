@@ -2,6 +2,17 @@
 All notable changes to **LAPO (Local AI Project Orchestrator)** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ---
+## [1.4.4] - 2026-12-07
+### Added
+- **Capability-Driven Strata Runtime Inspection (`lapo/adapters/strata_capabilities.py`, `lapo/adapters/strata_adapter.py`):** Added normalized tri-state (`supported` / `unsupported` / `unknown`) capability detection with explicit per-claim sources, separate component version reporting (`app`, `control`, `engine`, `service`), exact-model matching without first-model capability leakage, and Qwen4 serving/API readiness checks without hard-coding context ceilings or duplicating upstream `LOOP_READY` tables.
+- **Optional Global & Per-Phase Reasoning Controls (`lapo/models.py`, `lapo/config.py`, `lapo/core/orchestrator.py`, GUI & CLI):** Added validated, capability-gated `reasoning_effort` (`none`..`xhigh`, `inherit`) and `reasoning_budget_tokens` (`0` preserved explicitly, `None` omitted) with phase-over-global policy resolution at the single central `chat_completion()` call site.
+- **Backward-Compatible HotRod `looper.v2` Metrics & Per-Phase Telemetry (`lapo/core/usage_ledger.py`, `lapo/core/orchestrator_session.py`):** Added defensive JSON `/metrics` normalization (rejecting Prometheus text and keeping absent fields as `None`), low-overhead phase-start/phase-end telemetry (`phase_engine_telemetry`) with `since` epoch-reset handling and gauge-vs-counter separation, `Inference Engine & Resource Summary` reporting, and strict privacy filtering (no raw prompt/output/headers or large `timeline`/`residency` arrays persisted).
+- **Read-Only Model File Diagnostic (`strata scan`):** Added explicit user-invoked `Inspect Model Files...` in `SettingsDialog` and `lapo scan-model <path>` in CLI using `shell=False`, `stdin=DEVNULL`, and defensive JSON/JSONL parsing without `--verify sha` or automatic downloads/launches.
+- **Regression Suite (`tests/test_v144_strata_and_hotrod.py`):** Added deterministic offline tests covering Qwen4 readiness, reasoning policy validation/gating, HotRod `looper.v2` metrics, phase epoch resets, read-only model scans, profile compatibility, and GUI/CLI round-trips (173 passed).
+### Changed
+- **Honest LAPO Execution Profiles (`lapo/config.py`, `lapo/ui/settings_dialog.py`, CLI):** Introduced `LAPO_EXECUTION_PROFILES` and relabeled the selector to `LAPO Execution Profile` with explicit guidance clarifying that presets configure LAPO-side context/output budgets and safeguards only (while preserving `STRATA_HOTROD_PROFILES` as a backward-compatible alias and warning when a preset's context exceeds detected server capacity).
+- **Version & Documentation Sync:** Synchronized package metadata, SVG banner, and English/Persian READMEs to `1.4.4`.
+---
 ## [1.4.3] - 2026-12-04
 
 ### Added

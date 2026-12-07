@@ -1,6 +1,13 @@
 """Excel-sheet-style multi-phase builder with horizontal tab overflow navigation."""
 
 from __future__ import annotations
+import re
+from lapo.models import (
+    SUPPORTED_REASONING_EFFORTS,
+    normalize_reasoning_budget_tokens,
+    normalize_reasoning_effort,
+)
+PHASE_REASONING_EFFORT_CHOICES = ("inherit",) + SUPPORTED_REASONING_EFFORTS
 
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
@@ -51,6 +58,8 @@ class PhaseEditor(ttk.LabelFrame):
                 "prompt": "Design core architecture and shared interfaces for this project.",
                 "phase_mode": "implement",
                 "report_paths": [],
+                "reasoning_effort": None,
+                "reasoning_budget_tokens": None,
                 "verification_commands": [],
             }
         ]
@@ -140,6 +149,27 @@ class PhaseEditor(ttk.LabelFrame):
         self.ent_report_paths.pack(side="left", fill="x", expand=True)
         self.ent_report_paths.bind("<KeyRelease>", lambda _e: self._save_editors_to_selected())
         self.ent_report_paths.bind("<FocusOut>", lambda _e: self._save_editors_to_selected())
+        # Row 3.75: Per-phase optional reasoning controls (inherit uses global project setting)
+        rs_row = ttk.Frame(self, style="Panel.TFrame")
+        rs_row.pack(fill="x", pady=(6, 0))
+        ttk.Label(rs_row, text="Reasoning Effort:", style="Muted.TLabel").pack(side="left", padx=(0, 4))
+        self.reasoning_effort_var = tk.StringVar(value="inherit")
+        self.cmb_reasoning_effort = ttk.Combobox(
+            rs_row,
+            textvariable=self.reasoning_effort_var,
+            values=PHASE_REASONING_EFFORT_CHOICES,
+            width=10,
+            state="readonly",
+        )
+        self.cmb_reasoning_effort.pack(side="left", padx=(0, 12))
+        self.cmb_reasoning_effort.bind("<<ComboboxSelected>>", lambda _e: self._save_editors_to_selected())
+        ttk.Label(rs_row, text="Reasoning Budget:", style="Muted.TLabel").pack(side="left", padx=(0, 4))
+        self.reasoning_budget_var = tk.StringVar(value="")
+        self.ent_reasoning_budget = ttk.Entry(rs_row, textvariable=self.reasoning_budget_var, width=10)
+        self.ent_reasoning_budget.pack(side="left", padx=(0, 6))
+        self.ent_reasoning_budget.bind("<KeyRelease>", lambda _e: self._save_editors_to_selected())
+        self.ent_reasoning_budget.bind("<FocusOut>", lambda _e: self._save_editors_to_selected())
+        ttk.Label(rs_row, text="(blank=inherit, 0=zero)", style="Muted.TLabel").pack(side="left")
 
         # Row 4: Verification commands editor
         ttk.Label(
@@ -257,6 +287,17 @@ class PhaseEditor(ttk.LabelFrame):
         self._phases[self._selected_index]["prompt"] = self.prompt_text.get("1.0", "end-1c").strip()
         self._phases[self._selected_index]["phase_mode"] = self.mode_var.get() or "implement"
         self._phases[self._selected_index]["report_paths"] = self._parse_report_paths(self.report_paths_var.get())
+        eff_raw = self.reasoning_effort_var.get().strip().lower()
+        self._phases[self._selected_index]["reasoning_effort"] = normalize_reasoning_effort(eff_raw)
+        bud_raw = self.reasoning_budget_var.get().strip()
+        if not bud_raw:
+            self._phases[self._selected_index]["reasoning_budget_tokens"] = None
+            self._phases[self._selected_index].pop("_raw_reasoning_budget", None)
+        elif re.fullmatch(r"\d+", bud_raw):
+            self._phases[self._selected_index]["reasoning_budget_tokens"] = int(bud_raw)
+            self._phases[self._selected_index].pop("_raw_reasoning_budget", None)
+        else:
+            self._phases[self._selected_index]["_raw_reasoning_budget"] = bud_raw
         raw_cmds = self.cmds_text.get("1.0", "end-1c").splitlines()
         self._phases[self._selected_index]["verification_commands"] = [
             c.strip() for c in raw_cmds if c.strip()
@@ -274,6 +315,17 @@ class PhaseEditor(ttk.LabelFrame):
 
         self.ent_report_paths.configure(state="normal")
         self.report_paths_var.set(self._format_report_paths(phase.get("report_paths", [])))
+        self.cmb_reasoning_effort.configure(state="readonly")
+        self.ent_reasoning_budget.configure(state="normal")
+        eff_val = phase.get("reasoning_effort")
+        eff_label = str(eff_val) if eff_val else "inherit"
+        self.reasoning_effort_var.set(eff_label)
+        self.cmb_reasoning_effort.set(eff_label)
+        if "_raw_reasoning_budget" in phase:
+            self.reasoning_budget_var.set(str(phase["_raw_reasoning_budget"]))
+        else:
+            bud_val = phase.get("reasoning_budget_tokens")
+            self.reasoning_budget_var.set("" if bud_val is None else str(bud_val))
 
         self.prompt_text.delete("1.0", "end")
         self.prompt_text.insert("1.0", phase.get("prompt", ""))
@@ -286,6 +338,8 @@ class PhaseEditor(ttk.LabelFrame):
             self.prompt_text.configure(state="disabled")
             self.cmds_text.configure(state="disabled")
             self.ent_report_paths.configure(state="disabled")
+            self.cmb_reasoning_effort.configure(state="disabled")
+            self.ent_reasoning_budget.configure(state="disabled")
 
     def select_phase(self, index: int) -> None:
         self._save_editors_to_selected()
@@ -304,6 +358,8 @@ class PhaseEditor(ttk.LabelFrame):
             {
                 "phase_mode": "implement",
                 "report_paths": [],
+                "reasoning_effort": None,
+                "reasoning_budget_tokens": None,
                 "name": f"Phase {new_num}",
                 "prompt": "",
                 "verification_commands": [],
@@ -365,6 +421,8 @@ class PhaseEditor(ttk.LabelFrame):
         self.prompt_text.configure(state=state)
         self.cmds_text.configure(state=state)
         self.cmb_mode.configure(state="disabled" if locked else "readonly")
+        self.cmb_reasoning_effort.configure(state="disabled" if locked else "readonly")
+        self.ent_reasoning_budget.configure(state=state)
 
         if locked:
             self.btn_finish.configure(text="Edit Phases")
@@ -380,17 +438,27 @@ class PhaseEditor(ttk.LabelFrame):
 
     def get_phases(self) -> List[Dict[str, Any]]:
         self._save_editors_to_selected()
-        return [
-            {
+        out: List[Dict[str, Any]] = []
+        for p in self._phases:
+            if "_raw_reasoning_budget" in p:
+                raise ValueError(
+                    f"Invalid reasoning_budget_tokens {p['_raw_reasoning_budget']!r} in phase '{p['name']}'."
+                )
+            eff = normalize_reasoning_effort(p.get("reasoning_effort"))
+            bud = normalize_reasoning_budget_tokens(p.get("reasoning_budget_tokens"))
+            entry: Dict[str, Any] = {
                 "name": p["name"],
                 "prompt": p["prompt"],
                 "phase_mode": str(p.get("phase_mode") or "implement"),
                 "report_paths": list(p.get("report_paths", [])),
                 "verification_commands": list(p.get("verification_commands", [])),
             }
-            for p in self._phases
-        ]
-
+            if eff is not None:
+                entry["reasoning_effort"] = eff
+            if bud is not None:
+                entry["reasoning_budget_tokens"] = bud
+            out.append(entry)
+        return out
     def set_phases(self, phases: List[Dict[str, Any]], locked: bool = False) -> None:
         if not phases:
             return
@@ -401,6 +469,8 @@ class PhaseEditor(ttk.LabelFrame):
                 "prompt": str(p.get("prompt") or ""),
                 "phase_mode": str(p.get("phase_mode") or "implement"),
                 "report_paths": list(p.get("report_paths", [])),
+                "reasoning_effort": normalize_reasoning_effort(p.get("reasoning_effort")),
+                "reasoning_budget_tokens": normalize_reasoning_budget_tokens(p.get("reasoning_budget_tokens")),
                 "verification_commands": list(p.get("verification_commands", [])),
             }
             for i, p in enumerate(phases)

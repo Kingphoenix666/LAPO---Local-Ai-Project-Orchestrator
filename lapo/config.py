@@ -13,7 +13,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import urlparse
 
-from lapo.models import atomic_write_json, read_json_safe
+from lapo.models import (
+    SUPPORTED_REASONING_EFFORTS,
+    atomic_write_json,
+    normalize_reasoning_budget_tokens,
+    normalize_reasoning_effort,
+    read_json_safe,
+)
 
 
 ContextSetting = Union[str, int]  # "auto" or integer token ceiling
@@ -210,7 +216,12 @@ def resolve_active_proxy(
     return None, "unreachable_direct"
 
 
-STRATA_HOTROD_PROFILES: Dict[str, Dict[str, Any]] = {
+LAPO_PROFILE_HELP_TEXT = (
+    "This preset controls LAPO's own context budget, output budget, and orchestration safeguards. "
+    "It does not load a model, change the Strata engine, enable Loop/Drafting/Batch, or apply "
+    "GPU/VRAM/SSD engine flags. Listed engine/flag metadata is for reference only."
+)
+LAPO_EXECUTION_PROFILES: Dict[str, Dict[str, Any]] = {
     "gyro_m_256k_native": {
         "label": "Heavy / Architect (Gyro-M 256K Native int8)",
         "context_setting": 262144,
@@ -304,6 +315,9 @@ STRATA_HOTROD_PROFILES: Dict[str, Dict[str, Any]] = {
         ],
     },
 }
+
+# Backward-compatible alias preserved in v1.4.4 for existing consumers and saved configs.
+STRATA_HOTROD_PROFILES: Dict[str, Dict[str, Any]] = LAPO_EXECUTION_PROFILES
 
 
 @dataclass
@@ -660,6 +674,8 @@ class RuntimeConfig:
 
     # Inference & resilience parameters
     temperature: float = 0.15
+    reasoning_effort: Optional[str] = None
+    reasoning_budget_tokens: Optional[int] = None
     tool_protocol: str = "auto"  # "auto" | "native" | "text"
     connect_timeout_s: int = 30
     read_timeout_s: int = 5400  # 90 minutes for heavy MoE SSD expert loading
@@ -689,6 +705,8 @@ class RuntimeConfig:
 
         self.api_base_url = normalize_api_base_url(self.api_base_url)
         self.context_setting = parse_context_size(self.context_setting)
+        self.reasoning_effort = normalize_reasoning_effort(self.reasoning_effort)
+        self.reasoning_budget_tokens = normalize_reasoning_budget_tokens(self.reasoning_budget_tokens)
         self.primary_proxy = normalize_proxy_url(self.primary_proxy)
         self.fallback_proxy = normalize_proxy_url(self.fallback_proxy)
 
@@ -855,6 +873,8 @@ class RuntimeConfig:
             "large_file_rewrite_min_lines": self.large_file_rewrite_min_lines,
             "auto_restore_locked_on_terminal": self.auto_restore_locked_on_terminal,
             "temperature": self.temperature,
+            "reasoning_effort": self.reasoning_effort,
+            "reasoning_budget_tokens": self.reasoning_budget_tokens,
             "tool_protocol": self.tool_protocol,
             "connect_timeout_s": self.connect_timeout_s,
             "read_timeout_s": self.read_timeout_s,
@@ -947,6 +967,8 @@ class RuntimeConfig:
             large_file_rewrite_min_lines=int(data.get("large_file_rewrite_min_lines", 300)),
             auto_restore_locked_on_terminal=auto_restore,
             temperature=float(data.get("temperature", 0.15)),
+            reasoning_effort=data.get("reasoning_effort"),
+            reasoning_budget_tokens=data.get("reasoning_budget_tokens"),
             tool_protocol=str(data.get("tool_protocol", "auto")),
             connect_timeout_s=int(data.get("connect_timeout_s", 30)),
             read_timeout_s=int(data.get("read_timeout_s", 5400)),

@@ -18,6 +18,7 @@ from lapo.cli_commands import (
     cmd_request,
     cmd_restore,
     cmd_run_or_resume,
+    cmd_scan_model,
     cmd_settings,
     cmd_status,
     cmd_unlock,
@@ -51,6 +52,7 @@ __all__ = [
     "cmd_request",
     "cmd_restore",
     "cmd_run_or_resume",
+    "cmd_scan_model",
     "cmd_settings",
     "cmd_status",
     "cmd_unlock",
@@ -65,6 +67,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     dispatch = {
         "models": cmd_models,
         "profiles": cmd_profiles,
+        "scan-model": cmd_scan_model,
         "settings": cmd_settings,
         "init-config": cmd_init_config,
         "status": cmd_status,

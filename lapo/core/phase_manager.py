@@ -72,6 +72,8 @@ class PhaseManager:
                     verification_commands=cmds,
                     phase_mode=mode,
                     report_paths=rpaths,
+                    reasoning_effort=item.get("reasoning_effort"),
+                    reasoning_budget_tokens=item.get("reasoning_budget_tokens"),
                     status=PhaseStatus.ACTIVE.value if idx == 1 else PhaseStatus.PENDING.value,
                 )
             )

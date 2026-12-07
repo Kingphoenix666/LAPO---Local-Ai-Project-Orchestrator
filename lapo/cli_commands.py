@@ -25,6 +25,8 @@ from lapo.cli_config import (
 )
 from lapo.config import (
     DEFAULT_API_BASE_URL,
+    LAPO_EXECUTION_PROFILES,
+    LAPO_PROFILE_HELP_TEXT,
     STRATA_HOTROD_PROFILES,
     BackupConfig,
     RuntimeConfig,
@@ -64,10 +66,11 @@ def cmd_models(args: argparse.Namespace) -> int:
 
 def cmd_profiles(args: argparse.Namespace) -> int:
     if getattr(args, "json", False):
-        print(json.dumps(STRATA_HOTROD_PROFILES, indent=2, ensure_ascii=False))
+        print(json.dumps(LAPO_EXECUTION_PROFILES, indent=2, ensure_ascii=False))
         return 0
-    print(f"LAPO v{__version__} Verified Strata-HotRod Profiles:")
-    for key, prof in STRATA_HOTROD_PROFILES.items():
+    print(f"LAPO v{__version__} Execution Profiles (LAPO-side presets):")
+    print(f"  Note: {LAPO_PROFILE_HELP_TEXT}")
+    for key, prof in LAPO_EXECUTION_PROFILES.items():
         flags = " ".join(prof.get("strata_flags") or [])
         print(f"  - {key}: {prof['label']}")
         verified = "yes" if prof.get("verified_on_hardware") else "no"
@@ -83,6 +86,23 @@ def cmd_profiles(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_scan_model(args: argparse.Namespace) -> int:
+    """Explicit user-invoked read-only `strata scan` diagnostic."""
+    cfg = RuntimeConfig(workspace_dir=Path.cwd())
+    adapter = StrataAdapter(cfg)
+    result = adapter.scan_model_files(args.path, timeout_s=int(getattr(args, "timeout", 30)))
+    if getattr(args, "json", False):
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    else:
+        print(f"Status  : {result.get('status')} (exit={result.get('exit_code')}, parse={result.get('parse_mode')})")
+        print(f"Summary : {result.get('summary')}")
+        if result.get("found"):
+            print("Found   : " + ", ".join(result["found"]))
+        if result.get("missing"):
+            print("Missing : " + ", ".join(result["missing"]))
+        if result.get("optional"):
+            print("Optional: " + ", ".join(result["optional"]))
+    return 0
 def cmd_settings(args: argparse.Namespace) -> int:
     user_settings = load_user_settings()
     payload: Dict[str, Any] = {

@@ -192,7 +192,21 @@ def arm_in_stream_compaction(orch: Any, active_tokens: int, origin: str) -> None
 
 
 def finalize_session_reports(orch: Any) -> Dict[str, Any]:
-    orch.usage_ledger.record_strata_metrics_end(orch.adapter.fetch_strata_metrics())
+    end_metrics = orch.adapter.fetch_strata_metrics()
+    try:
+        open_pid = getattr(orch.usage_ledger, "open_phase_telemetry_id", None)
+        if open_pid is not None and orch.phase_manager.plan is not None:
+            p_obj = orch.phase_manager.plan.get_phase(open_pid)
+            p_status = "completed" if orch._project_finished else "stopped"
+            orch.usage_ledger.end_phase_telemetry(
+                open_pid,
+                p_obj.name if p_obj else f"Phase {open_pid}",
+                p_status,
+                end_metrics,
+            )
+    except Exception:
+        pass
+    orch.usage_ledger.record_strata_metrics_end(end_metrics)
     assert orch.phase_manager.plan is not None
     json_path, md_path, report_obj, md_text = orch.usage_ledger.generate_final_reports(
         plan=orch.phase_manager.plan,
@@ -203,10 +217,11 @@ def finalize_session_reports(orch: Any) -> Dict[str, Any]:
     vis_cap = getattr(orch.adapter, "vision_capability", "unknown")
     vis_src = getattr(orch.adapter, "vision_source", None)
     if isinstance(report_obj, dict):
-        report_obj["runtime_capabilities"] = {
-            "vision": vis_cap,
-            "vision_source": vis_src,
-        }
+        caps_obj = getattr(orch.adapter, "capabilities", None)
+        caps_payload = caps_obj.to_dict() if hasattr(caps_obj, "to_dict") else {}
+        caps_payload["vision"] = vis_cap
+        caps_payload["vision_source"] = vis_src
+        report_obj["runtime_capabilities"] = caps_payload
         report_obj["unverified_visual_tasks"] = unverified_visual
     if unverified_visual:
         vis_lines = [

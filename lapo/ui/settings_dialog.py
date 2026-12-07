@@ -4,6 +4,7 @@ Supports both idle full configuration and Live Mid-Run Mode (hot-reloading proxi
 timeouts, terminal profile, and backup schedule without stopping execution).
 """
 from __future__ import annotations
+import re
 import threading
 import tkinter as tk
 from pathlib import Path
@@ -11,7 +12,10 @@ from tkinter import filedialog, messagebox, ttk
 from typing import Any, Callable, Dict, List, Optional
 from lapo.config import (
     DEFAULT_BACKUP_EXCLUDES,
+    LAPO_EXECUTION_PROFILES,
+    LAPO_PROFILE_HELP_TEXT,
     STRATA_HOTROD_PROFILES,
+    SUPPORTED_REASONING_EFFORTS,
     SUPPORTED_BACKUP_STORAGE_MODES,
     SUPPORTED_BACKUP_UNITS,
     SUPPORTED_LOCKED_FILE_POLICIES,
@@ -26,6 +30,17 @@ from lapo.config import (
 )
 from lapo.ui.theme_manager import ThemeManager
 CONTEXT_PRESETS = ("auto", "32K", "64K", "128K", "256K", "512K", "1M")
+REASONING_EFFORT_CHOICES = ("inherit",) + SUPPORTED_REASONING_EFFORTS
+def _parse_optional_budget_input(raw: str) -> Optional[int]:
+    """Parse reasoning budget entry text: blank -> None, '0' -> 0, positive int -> int; rejects floats/negatives."""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    if not re.fullmatch(r"\d+", text):
+        raise ValueError(
+            f"Invalid Reasoning Budget '{raw}'. Leave blank to inherit, enter 0, or enter a positive integer."
+        )
+    return int(text)
 class SettingsDialog(tk.Toplevel):
     """
     Modal tabbed settings window:
@@ -83,6 +98,10 @@ class SettingsDialog(tk.Toplevel):
         self.var_compaction_pct = tk.StringVar(value=str(pct_display))
         self.var_max_gen = tk.StringVar(value=str(state.get("max_gen_tokens", 32768)))
         self.var_temperature = tk.StringVar(value=str(state.get("temperature", 0.15)))
+        raw_eff = state.get("reasoning_effort")
+        self.var_reasoning_effort = tk.StringVar(value=str(raw_eff) if raw_eff else "inherit")
+        raw_bud = state.get("reasoning_budget_tokens")
+        self.var_reasoning_budget = tk.StringVar(value="" if raw_bud is None else str(raw_bud))
         self.var_read_timeout = tk.StringVar(value=str(state.get("read_timeout_s", 5400)))
         self.var_tool_protocol = tk.StringVar(value=str(state.get("tool_protocol", "auto")))
         self.var_thought_watchdog = tk.BooleanVar(value=bool(state.get("thought_watchdog_enabled", True)))
@@ -201,15 +220,15 @@ class SettingsDialog(tk.Toplevel):
     # Tab 1: General & Engine
     # ------------------------------------------------------------------
     def _build_general_tab(self, parent: ttk.Frame) -> None:
-        f_ctx = ttk.LabelFrame(parent, text=" Context, Generation & Strata-HotRod Profile ", padding=8)
+        f_ctx = ttk.LabelFrame(parent, text=" Context, Generation & LAPO Execution Profile ", padding=8)
         f_ctx.pack(fill="x", pady=(0, 8))
         r0 = ttk.Frame(f_ctx, style="Panel.TFrame")
-        r0.pack(fill="x", pady=(0, 6))
-        ttk.Label(r0, text="HotRod Profile:").pack(side="left")
+        r0.pack(fill="x", pady=(0, 4))
+        ttk.Label(r0, text="LAPO Execution Profile:").pack(side="left")
         self.combo_prof = ttk.Combobox(
             r0,
             textvariable=self.var_profile,
-            values=["custom"] + sorted(STRATA_HOTROD_PROFILES.keys()),
+            values=["custom"] + sorted(LAPO_EXECUTION_PROFILES.keys()),
             state="readonly",
             width=26,
         )
@@ -240,6 +259,35 @@ class SettingsDialog(tk.Toplevel):
         self.entry_max_gen.pack(side="left", padx=(4, 10))
         ttk.Label(r1, text="Read Timeout (s):").pack(side="left")
         ttk.Entry(r1, textvariable=self.var_read_timeout, width=7).pack(side="left", padx=(4, 0))
+        r2 = ttk.Frame(f_ctx, style="Panel.TFrame")
+        r2.pack(fill="x", pady=(6, 4))
+        ttk.Label(r2, text="Reasoning Effort:").pack(side="left")
+        self.combo_reasoning_effort = ttk.Combobox(
+            r2,
+            textvariable=self.var_reasoning_effort,
+            values=REASONING_EFFORT_CHOICES,
+            state="readonly",
+            width=10,
+        )
+        self.combo_reasoning_effort.pack(side="left", padx=(4, 12))
+        ttk.Label(r2, text="Reasoning Budget:").pack(side="left")
+        self.entry_reasoning_budget = ttk.Entry(r2, textvariable=self.var_reasoning_budget, width=9)
+        self.entry_reasoning_budget.pack(side="left", padx=(4, 6))
+        ttk.Label(r2, text="(blank=inherit, 0=zero)", style="Muted.TLabel").pack(side="left", padx=(0, 12))
+        self.btn_scan_model = ttk.Button(
+            r2,
+            text="Inspect Model Files...",
+            command=self._inspect_model_files_async,
+        )
+        self.btn_scan_model.pack(side="right")
+        self.lbl_profile_help = ttk.Label(
+            f_ctx,
+            text=LAPO_PROFILE_HELP_TEXT,
+            style="Muted.TLabel",
+            wraplength=760,
+            justify="left",
+        )
+        self.lbl_profile_help.pack(anchor="w", pady=(2, 0))
         f_hyg = ttk.LabelFrame(parent, text=" Cache Hygiene, Watchdog & Execution Budgets ", padding=8)
         f_hyg.pack(fill="x", pady=(0, 8))
         h0 = ttk.Frame(f_hyg, style="Panel.TFrame")
@@ -499,6 +547,8 @@ class SettingsDialog(tk.Toplevel):
             self.combo_prof,
             self.combo_tool_protocol,
             self.entry_temp,
+            self.combo_reasoning_effort,
+            self.entry_reasoning_budget,
             self.combo_context,
             self.entry_compaction_pct,
             self.entry_max_gen,
@@ -514,7 +564,7 @@ class SettingsDialog(tk.Toplevel):
                 pass
     def _on_profile_selected(self, _event: object = None) -> None:
         key = self.var_profile.get().strip()
-        prof = STRATA_HOTROD_PROFILES.get(key)
+        prof = LAPO_EXECUTION_PROFILES.get(key)
         if not prof:
             return
         ctx_val = int(prof["context_setting"])
@@ -601,6 +651,36 @@ class SettingsDialog(tk.Toplevel):
         if path:
             self.var_bkp_custom_dir.set(path)
             self._update_backup_preview()
+    def _inspect_model_files_async(self) -> None:
+        """Explicit user-invoked read-only `strata scan` diagnostic (never downloads/modifies files)."""
+        target = filedialog.askdirectory(
+            title="Select Local Model Folder to Inspect (Read-Only)",
+            parent=self,
+        )
+        if not target:
+            return
+        self.btn_scan_model.configure(state="disabled")
+        def _worker() -> None:
+            from lapo.adapters.strata_adapter import StrataAdapter
+            cfg = RuntimeConfig(workspace_dir=self.workspace_dir or Path.cwd())
+            res = StrataAdapter(cfg).scan_model_files(target)
+            def _show() -> None:
+                if not self.winfo_exists():
+                    return
+                self.btn_scan_model.configure(state="normal")
+                lines = [
+                    f"Status: {res.get('status')} (exit={res.get('exit_code')})",
+                    str(res.get("summary") or ""),
+                ]
+                if res.get("found"):
+                    lines.append("Found: " + ", ".join(res["found"][:12]))
+                if res.get("missing"):
+                    lines.append("Missing: " + ", ".join(res["missing"][:12]))
+                if res.get("optional"):
+                    lines.append("Optional: " + ", ".join(res["optional"][:12]))
+                messagebox.showinfo("Strata Model File Scan (Read-Only)", "\n".join(lines), parent=self)
+            self.after(0, _show)
+        threading.Thread(target=_worker, daemon=True).start()
     def _test_proxies_async(self) -> None:
         p1 = normalize_proxy_url(self.var_primary_proxy.get())
         p2 = normalize_proxy_url(self.var_fallback_proxy.get())
@@ -633,6 +713,8 @@ class SettingsDialog(tk.Toplevel):
             self.var_compaction_pct.set("75")
             self.var_max_gen.set("32768")
             self.var_temperature.set("0.15")
+            self.var_reasoning_effort.set("inherit")
+            self.var_reasoning_budget.set("")
             self.var_read_timeout.set("5400")
             self.var_tool_protocol.set("auto")
             self.var_thought_watchdog.set(True)
@@ -722,6 +804,8 @@ class SettingsDialog(tk.Toplevel):
             compaction_threshold_pct=pct_ratio,
             max_gen_tokens=int(self.var_max_gen.get().strip() or "32768"),
             temperature=float(self.var_temperature.get().strip() or "0.15"),
+            reasoning_effort=self.var_reasoning_effort.get().strip() or None,
+            reasoning_budget_tokens=_parse_optional_budget_input(self.var_reasoning_budget.get()),
             read_timeout_s=int(self.var_read_timeout.get().strip() or "5400"),
             tool_protocol=self.var_tool_protocol.get().strip() or "auto",
             thought_watchdog_enabled=bool(self.var_thought_watchdog.get()),
@@ -753,6 +837,8 @@ class SettingsDialog(tk.Toplevel):
             "compaction_threshold_pct": validated.compaction_threshold_pct,
             "max_gen_tokens": validated.max_gen_tokens,
             "temperature": validated.temperature,
+            "reasoning_effort": validated.reasoning_effort,
+            "reasoning_budget_tokens": validated.reasoning_budget_tokens,
             "read_timeout_s": validated.read_timeout_s,
             "tool_protocol": validated.tool_protocol,
             "thought_watchdog_enabled": validated.thought_watchdog_enabled,
