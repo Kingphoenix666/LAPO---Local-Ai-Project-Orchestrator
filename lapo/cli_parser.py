@@ -59,6 +59,11 @@ def _add_exec_args(p: argparse.ArgumentParser) -> None:
         ),
     )
     p.add_argument(
+        "--seed",
+        type=int,
+        help="Optional deterministic sampling seed (omitted from API payload when unset; useful with low temperature for reproducible tool calls)",
+    )
+    p.add_argument(
         "--reasoning-effort",
         choices=("inherit",) + SUPPORTED_REASONING_EFFORTS,
         help="Optional model reasoning_effort request control (inherit = omit/use model default)",

@@ -184,6 +184,7 @@ def _load_config_from_args(args: argparse.Namespace) -> Tuple[RuntimeConfig, Opt
         ("max_errors", "max_errors"),
         ("max_same_file_edits", "max_same_file_edits"),
         ("max_read_probe_streak", "max_read_probe_streak"),
+        ("seed", "seed"),
     )
     for arg_attr, cfg_key in nullable_value_map:
         val = getattr(args, arg_attr, None)

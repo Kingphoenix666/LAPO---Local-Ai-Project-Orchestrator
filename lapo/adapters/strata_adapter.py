@@ -1205,6 +1205,8 @@ class StrataAdapter:
                 "max_tokens": max_tokens,
                 "stream": stream,
             }
+            if self.config.seed is not None:
+                payload["seed"] = int(self.config.seed)
             if include_stream_options and stream:
                 payload["stream_options"] = {"include_usage": True}
 

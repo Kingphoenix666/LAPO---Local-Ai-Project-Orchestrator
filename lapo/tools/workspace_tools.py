@@ -361,8 +361,26 @@ class WorkspaceTools:
                 return False
             return False
 
+        def _looks_like_regex_query(q: str) -> bool:
+            if "|" in q or ".*" in q or ".+" in q:
+                return True
+            if any(tok in q for tok in (r"\.", r"\d", r"\s", r"\w", r"\b")):
+                return True
+            if (q.startswith("^") or q.endswith("$")) and len(q) > 1:
+                return True
+            return False
+
+        def _format_result(truncated_flag: bool) -> str:
+            res_obj: Dict[str, Any] = {"matches": matches, "truncated": truncated_flag}
+            if not is_regex and not matches and _looks_like_regex_query(query):
+                res_obj["hint"] = (
+                    "0 matches in literal mode. Your query contains regex syntax; "
+                    "retry with is_regex=true if you intended a regular expression."
+                )
+            return json.dumps(res_obj, ensure_ascii=False)
+
         if search_root.is_file():
-            return json.dumps({"matches": matches, "truncated": _scan_file(search_root)}, ensure_ascii=False)
+            return _format_result(_scan_file(search_root))
 
         for root_dir, dirnames, filenames in os.walk(search_root):
             root_path = Path(root_dir)
@@ -376,9 +394,9 @@ class WorkspaceTools:
                 if fname == "user_request.json" or fname.startswith("readed_user_request_"):
                     continue
                 if _scan_file(root_path / fname):
-                    return json.dumps({"matches": matches, "truncated": True}, ensure_ascii=False)
+                    return _format_result(True)
 
-        return json.dumps({"matches": matches, "truncated": False}, ensure_ascii=False)
+        return _format_result(False)
 
     def _handle_run_terminal(self, args: Dict[str, Any]) -> str:
         cmd_str = str(args.get("command", "")).strip()

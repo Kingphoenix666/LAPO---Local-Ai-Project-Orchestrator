@@ -674,6 +674,7 @@ class RuntimeConfig:
 
     # Inference & resilience parameters
     temperature: float = 0.15
+    seed: Optional[int] = None
     reasoning_effort: Optional[str] = None
     reasoning_budget_tokens: Optional[int] = None
     tool_protocol: str = "auto"  # "auto" | "native" | "text"
@@ -755,6 +756,14 @@ class RuntimeConfig:
             raise ValueError("large_file_rewrite_min_bytes must be >= 0.")
         if self.large_file_rewrite_min_lines < 0:
             raise ValueError("large_file_rewrite_min_lines must be >= 0.")
+        if isinstance(self.seed, bool):
+            raise ValueError("seed must be an integer or None (not bool).")
+        if self.seed is not None:
+            if isinstance(self.seed, str):
+                s_seed = self.seed.strip()
+                self.seed = int(s_seed) if s_seed else None
+            else:
+                self.seed = int(self.seed)
 
     @property
     def server_url(self) -> str:
@@ -873,6 +882,7 @@ class RuntimeConfig:
             "large_file_rewrite_min_lines": self.large_file_rewrite_min_lines,
             "auto_restore_locked_on_terminal": self.auto_restore_locked_on_terminal,
             "temperature": self.temperature,
+            "seed": self.seed,
             "reasoning_effort": self.reasoning_effort,
             "reasoning_budget_tokens": self.reasoning_budget_tokens,
             "tool_protocol": self.tool_protocol,
@@ -967,6 +977,7 @@ class RuntimeConfig:
             large_file_rewrite_min_lines=int(data.get("large_file_rewrite_min_lines", 300)),
             auto_restore_locked_on_terminal=auto_restore,
             temperature=float(data.get("temperature", 0.15)),
+            seed=data.get("seed"),
             reasoning_effort=data.get("reasoning_effort"),
             reasoning_budget_tokens=data.get("reasoning_budget_tokens"),
             tool_protocol=str(data.get("tool_protocol", "auto")),

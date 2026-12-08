@@ -98,6 +98,8 @@ class SettingsDialog(tk.Toplevel):
         self.var_compaction_pct = tk.StringVar(value=str(pct_display))
         self.var_max_gen = tk.StringVar(value=str(state.get("max_gen_tokens", 32768)))
         self.var_temperature = tk.StringVar(value=str(state.get("temperature", 0.15)))
+        raw_seed = state.get("seed")
+        self.var_seed = tk.StringVar(value="" if raw_seed is None else str(raw_seed))
         raw_eff = state.get("reasoning_effort")
         self.var_reasoning_effort = tk.StringVar(value=str(raw_eff) if raw_eff else "inherit")
         raw_bud = state.get("reasoning_budget_tokens")
@@ -273,7 +275,10 @@ class SettingsDialog(tk.Toplevel):
         ttk.Label(r2, text="Reasoning Budget:").pack(side="left")
         self.entry_reasoning_budget = ttk.Entry(r2, textvariable=self.var_reasoning_budget, width=9)
         self.entry_reasoning_budget.pack(side="left", padx=(4, 6))
-        ttk.Label(r2, text="(blank=inherit, 0=zero)", style="Muted.TLabel").pack(side="left", padx=(0, 12))
+        ttk.Label(r2, text="(blank=inherit, 0=zero)", style="Muted.TLabel").pack(side="left", padx=(0, 10))
+        ttk.Label(r2, text="Seed:").pack(side="left")
+        self.entry_seed = ttk.Entry(r2, textvariable=self.var_seed, width=8)
+        self.entry_seed.pack(side="left", padx=(4, 10))
         self.btn_scan_model = ttk.Button(
             r2,
             text="Inspect Model Files...",
@@ -804,6 +809,7 @@ class SettingsDialog(tk.Toplevel):
             compaction_threshold_pct=pct_ratio,
             max_gen_tokens=int(self.var_max_gen.get().strip() or "32768"),
             temperature=float(self.var_temperature.get().strip() or "0.15"),
+            seed=(int(self.var_seed.get().strip()) if self.var_seed.get().strip() else None),
             reasoning_effort=self.var_reasoning_effort.get().strip() or None,
             reasoning_budget_tokens=_parse_optional_budget_input(self.var_reasoning_budget.get()),
             read_timeout_s=int(self.var_read_timeout.get().strip() or "5400"),
@@ -837,6 +843,7 @@ class SettingsDialog(tk.Toplevel):
             "compaction_threshold_pct": validated.compaction_threshold_pct,
             "max_gen_tokens": validated.max_gen_tokens,
             "temperature": validated.temperature,
+            "seed": validated.seed,
             "reasoning_effort": validated.reasoning_effort,
             "reasoning_budget_tokens": validated.reasoning_budget_tokens,
             "read_timeout_s": validated.read_timeout_s,

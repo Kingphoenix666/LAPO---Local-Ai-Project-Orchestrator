@@ -4,7 +4,7 @@
 
 <p align="center"><strong>ارکستراتور خودکار و فازبندی‌شده برای اجرای پروژه‌های واقعی روی مدل‌های محلی سازگار با OpenAI API</strong></p>
 
-<p align="center"><a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.5"><img src="https://img.shields.io/badge/Release-v1.4.5-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-180%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#شروع-سریع"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-0F766E?style=flat-square" alt="Interface" /></a></p>
+<p align="center"><a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.6"><img src="https://img.shields.io/badge/Release-v1.4.6-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-187%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#شروع-سریع"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-0F766E?style=flat-square" alt="Interface" /></a></p>
 
 <p align="center"><a href="README.md"><strong>English</strong></a> &nbsp;|&nbsp; <strong>فارسی</strong> &nbsp;|&nbsp; <a href="CHANGELOG.md"><strong>تاریخچه تغییرات (Changelog)</strong></a></p>
 
@@ -34,6 +34,11 @@
 
 ---
 
+## تغییرات نسخه v1.4.6
+- **سازگاری کامل و تست‌های Regression برای Strata 0.2.29:** افزودن تست‌های جامع برای تفکیک نسخهٔ مؤلفه‌ها (`app: 0.2.29`، `control: 0.1.77` و نسخهٔ مستقل هر موتور از جمله `0.1.77` با `mtp`/`dflash2` و `0.1.72` / `hotrod_qwen`)، شناسه‌های مدل Custom تا ۱۲۸ کاراکتر، پاسخ‌های دارای Code Fence بلافاصله پس از `</think>` و مسیر Fallback مربوط به `stream_options={"include_usage": True}`.
+- **پشتیبانی اختیاری از `seed` (`RuntimeConfig`، CLI `--seed` و پنجرهٔ Settings):** ارسال شرطی `seed` در payload فقط هنگام تعیین توسط کاربر (بدون تحمیل به سایر سرورهای OpenAI-compatible) در کنار `temperature=0.15` صریح جهت تکرارپذیری Tool Calling.
+- **راهنمای Regex در `search_text`:** در صورت صفر شدن نتیجهٔ جستجوی literal روی الگوهای شبه‌Regex، راهنمای کوتاه `is_regex=true` برگردانده می‌شود (با حفظ کامل ثبات پیشوند KV Cache و منطق تله‌متری نسخهٔ `1.4.5`).
+- **نکات عملیاتی Strata 0.2.29:** در زمان فعال بودن تولید پاسخ روی GPUهای NVIDIA از ارسال هم‌زمان درخواست Vision از کلاینت دیگر روی همان موتور پرهیز کنید؛ همچنین اگر Strata حین پاسخ‌گویی Crash یا Force Close شد، پیش از تلاش مجدد برای آپدیت، یک بار Strata را Restart کرده و یک پیام ساده ارسال کنید.
 ## تغییرات نسخه v1.4.5
 - **دقت محاسبات تله‌متری و ایمنی کانترهای ناموجود:** بازنویسی `_counter_delta_opt` به‌طوری که نبودن مقدار پایه هرگز به `0` تبدیل نشود و کاهش کانتر به `0` محدود نگردد، ضمن حفظ دلتای معتبر `0 -> 0` و تفکیک نبودن هر کانتر از سایر کانترها.
 - **مدیریت دقیق Epoch (`matched` / `reset` / `unknown`):** نرمال‌سازی `strata_metrics_start`، جلوگیری از تطابق کاذب `None == None` هنگام نبودن `since` و جلوگیری از محاسبهٔ دلتا پس از ریست با پایهٔ خالی.
@@ -66,7 +71,7 @@ pip install -e .
 
 <div dir="rtl">
 
-یا فایل `.whl` آماده را مستقیماً از بخش [GitHub Releases](https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.5) دریافت و نصب کنید.
+یا فایل `.whl` آماده را مستقیماً از بخش [GitHub Releases](https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.6) دریافت و نصب کنید.
 
 ### ۲. اجرای LAPO
 

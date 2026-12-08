@@ -2,6 +2,15 @@
 All notable changes to **LAPO (Local AI Project Orchestrator)** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ---
+## [1.4.6] - 2026-12-08
+### Added
+- **Optional Sampling Seed (`seed: Optional[int] = None`):** Added opt-in deterministic seed support across `RuntimeConfig`, `StrataAdapter` (omitted from API payloads unless configured; preserves explicit `0`), CLI (`--seed`), and the Desktop Settings Dialog to support reproducible tool calling on Strata 0.2.29 without imposing `seed` on other OpenAI-compatible APIs.
+- **Regex Hint on Literal `search_text` Misses (`lapo/tools/workspace_tools.py`):** When `search_text` runs in literal mode (`is_regex=false`), returns 0 matches, and detects regex operators (`|`, `\.`, `\d`, `.*`, etc.), the response now includes a non-breaking `hint` suggesting `is_regex=true`.
+- **Strata 0.2.29 Compatibility & Regression Suite (`tests/test_v146_strata0229_and_seed.py`):** Added 7 new offline tests covering explicit `temperature` + optional `seed` tool-call payloads, CLI/config seed roundtrip, realistic Strata `0.2.29` `/metrics` fixtures with separated `app`/`control`/`engine` versions (`0.2.29` / `0.1.77` / `0.1.72` + `dflash2`/`mtp` + `hotrod_qwen` `looper.v2`), thinking blocks immediately followed by code fences (streaming & non-streaming), 128-character custom model IDs, `stream_options={"include_usage": True}` 400/422 fallback, and `search_text` regex hints (187 passed).
+### Changed
+- **Preserved History Prefix Immutability & v1.4.5 Telemetry Semantics:** Kept `UsageLedger` epoch handling (`matched` / `reset` / `unknown`) and history prefix stability intact (validated across a 19.9-hour, 505-request session achieving 97.24% KV prompt cache reuse).
+- **Documentation & Strata 0.2.29 Operational Notes:** Synchronized package metadata, CI version assertion, SVG banner, and English/Persian READMEs to `1.4.6`, including operational guidance for Strata 0.2.29 concurrent Vision requests on NVIDIA and post-crash update recovery.
+---
 ## [1.4.5] - 2026-12-07
 ### Fixed
 - **Strict Counter Delta & Missing-Baseline Safety (`lapo/core/usage_ledger.py`):** Rewrote `_counter_delta_opt` so missing baselines, `bool` values, non-finite floats, and counter regressions always return `None` instead of silently substituting `0` or clamping negative deltas, while preserving legitimate `0 -> 0` deltas.
