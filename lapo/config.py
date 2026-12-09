@@ -35,6 +35,56 @@ SUPPORTED_TERMINAL_SHELLS = ("auto", "powershell", "cmd", "bash", "zsh")
 SUPPORTED_LOCKED_FILE_POLICIES = ("auto_restore", "warn_only", "quarantine")
 SUPPORTED_BACKUP_UNITS = ("minutes", "hours")
 SUPPORTED_BACKUP_STORAGE_MODES = ("lapo_data", "custom", "workspace")
+SUPPORTED_SAMPLING_OVERRIDE_KEYS: Tuple[str, ...] = (
+    "top_p",
+    "top_k",
+    "min_p",
+    "presence_penalty",
+    "repetition_penalty",
+)
+QWEN4_THINKING_SAMPLING_DEFAULTS: Dict[str, Any] = {
+    "top_p": 0.95,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 0.0,
+    "repetition_penalty": 1.0,
+}
+def normalize_sampling_overrides(raw: Any) -> Optional[Dict[str, Any]]:
+    """Validate optional model-scoped sampling overrides; None or empty dict collapses to None."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("sampling_overrides must be a dict or None.")
+    cleaned: Dict[str, Any] = {}
+    for k, v in raw.items():
+        key = str(k).strip()
+        if key not in SUPPORTED_SAMPLING_OVERRIDE_KEYS:
+            raise ValueError(
+                f"Unsupported sampling override key '{key}'. Allowed: {SUPPORTED_SAMPLING_OVERRIDE_KEYS}."
+            )
+        if v is None:
+            continue
+        if isinstance(v, bool):
+            raise ValueError(f"sampling_overrides['{key}'] cannot be bool.")
+        if key == "top_k":
+            if isinstance(v, float) and not v.is_integer():
+                raise ValueError("sampling_overrides['top_k'] must be an integer >= 0.")
+            iv = int(v)
+            if iv < 0:
+                raise ValueError("sampling_overrides['top_k'] must be >= 0.")
+            cleaned[key] = iv
+        else:
+            fv = float(v)
+            if key == "top_p" and not (0.0 < fv <= 1.0):
+                raise ValueError("sampling_overrides['top_p'] must be in (0.0, 1.0].")
+            if key == "min_p" and not (0.0 <= fv <= 1.0):
+                raise ValueError("sampling_overrides['min_p'] must be in [0.0, 1.0].")
+            if key == "presence_penalty" and not (-2.0 <= fv <= 2.0):
+                raise ValueError("sampling_overrides['presence_penalty'] must be in [-2.0, 2.0].")
+            if key == "repetition_penalty" and fv <= 0.0:
+                raise ValueError("sampling_overrides['repetition_penalty'] must be > 0.0.")
+            cleaned[key] = fv
+    return cleaned or None
 
 DEFAULT_BACKUP_EXCLUDES: Tuple[str, ...] = (
     ".git",
@@ -677,6 +727,9 @@ class RuntimeConfig:
     seed: Optional[int] = None
     reasoning_effort: Optional[str] = None
     reasoning_budget_tokens: Optional[int] = None
+    qwen4_sampling_profile: bool = False
+    sampling_overrides: Optional[Dict[str, Any]] = None
+    strata_qwen4_effort_opt_in: bool = False
     tool_protocol: str = "auto"  # "auto" | "native" | "text"
     connect_timeout_s: int = 30
     read_timeout_s: int = 5400  # 90 minutes for heavy MoE SSD expert loading
@@ -708,6 +761,9 @@ class RuntimeConfig:
         self.context_setting = parse_context_size(self.context_setting)
         self.reasoning_effort = normalize_reasoning_effort(self.reasoning_effort)
         self.reasoning_budget_tokens = normalize_reasoning_budget_tokens(self.reasoning_budget_tokens)
+        self.qwen4_sampling_profile = bool(self.qwen4_sampling_profile)
+        self.sampling_overrides = normalize_sampling_overrides(self.sampling_overrides)
+        self.strata_qwen4_effort_opt_in = bool(self.strata_qwen4_effort_opt_in)
         self.primary_proxy = normalize_proxy_url(self.primary_proxy)
         self.fallback_proxy = normalize_proxy_url(self.fallback_proxy)
 
@@ -852,7 +908,7 @@ class RuntimeConfig:
         return raw if isinstance(raw, dict) else None
 
     def to_safe_dict(self) -> Dict[str, Any]:
-        return {
+        out: Dict[str, Any] = {
             "workspace_dir": str(self.workspace_dir),
             "skills_dir": str(self.skills_dir) if self.skills_dir else None,
             "api_base_url": self.api_base_url,
@@ -897,6 +953,15 @@ class RuntimeConfig:
             "terminal": self.terminal.to_dict(),
             "backup": self.backup.to_dict(),
         }
+        # Only emit opt-in Qwen4 compatibility fields when explicitly enabled/configured
+        # so existing configurations with no Qwen4 override serialize identically.
+        if self.qwen4_sampling_profile:
+            out["qwen4_sampling_profile"] = True
+        if self.sampling_overrides:
+            out["sampling_overrides"] = dict(self.sampling_overrides)
+        if self.strata_qwen4_effort_opt_in:
+            out["strata_qwen4_effort_opt_in"] = True
+        return out
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any], api_key_override: Optional[str] = None) -> "RuntimeConfig":
@@ -980,6 +1045,9 @@ class RuntimeConfig:
             seed=data.get("seed"),
             reasoning_effort=data.get("reasoning_effort"),
             reasoning_budget_tokens=data.get("reasoning_budget_tokens"),
+            qwen4_sampling_profile=bool(data.get("qwen4_sampling_profile", False)),
+            sampling_overrides=data.get("sampling_overrides"),
+            strata_qwen4_effort_opt_in=bool(data.get("strata_qwen4_effort_opt_in", False)),
             tool_protocol=str(data.get("tool_protocol", "auto")),
             connect_timeout_s=int(data.get("connect_timeout_s", 30)),
             read_timeout_s=int(data.get("read_timeout_s", 5400)),

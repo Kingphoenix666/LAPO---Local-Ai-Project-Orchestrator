@@ -74,6 +74,21 @@ def _add_exec_args(p: argparse.ArgumentParser) -> None:
         help="Optional model reasoning_budget_tokens request control (non-negative int; 0 is explicit)",
     )
     p.add_argument(
+        "--temperature",
+        type=float,
+        help="Sampling temperature (default: 0.15; use 1.0 for Qwen4 Thinking-mode runs)",
+    )
+    p.add_argument(
+        "--qwen4-sampling-profile",
+        action="store_true",
+        help="Opt-in Qwen4 Thinking-mode sampling keys (top_p/top_k/min_p/penalties) strictly for verified Strata Qwen4 runtimes",
+    )
+    p.add_argument(
+        "--strata-qwen4-effort-opt-in",
+        action="store_true",
+        help="Explicit opt-in to send reasoning_effort on Strata Qwen4 when engine version cannot be verified",
+    )
+    p.add_argument(
         "--thought-watchdog-max-chars",
         type=int,
         help="Interrupt runaway reasoning after N chars if 0 output & 0 tool calls (default: 32000)",

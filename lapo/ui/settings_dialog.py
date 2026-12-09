@@ -104,6 +104,10 @@ class SettingsDialog(tk.Toplevel):
         self.var_reasoning_effort = tk.StringVar(value=str(raw_eff) if raw_eff else "inherit")
         raw_bud = state.get("reasoning_budget_tokens")
         self.var_reasoning_budget = tk.StringVar(value="" if raw_bud is None else str(raw_bud))
+        self._qwen4_sampling_profile = bool(state.get("qwen4_sampling_profile", False))
+        raw_samp = state.get("sampling_overrides")
+        self._sampling_overrides = dict(raw_samp) if isinstance(raw_samp, dict) else None
+        self._strata_qwen4_effort_opt_in = bool(state.get("strata_qwen4_effort_opt_in", False))
         self.var_read_timeout = tk.StringVar(value=str(state.get("read_timeout_s", 5400)))
         self.var_tool_protocol = tk.StringVar(value=str(state.get("tool_protocol", "auto")))
         self.var_thought_watchdog = tk.BooleanVar(value=bool(state.get("thought_watchdog_enabled", True)))
@@ -812,6 +816,9 @@ class SettingsDialog(tk.Toplevel):
             seed=(int(self.var_seed.get().strip()) if self.var_seed.get().strip() else None),
             reasoning_effort=self.var_reasoning_effort.get().strip() or None,
             reasoning_budget_tokens=_parse_optional_budget_input(self.var_reasoning_budget.get()),
+            qwen4_sampling_profile=self._qwen4_sampling_profile,
+            sampling_overrides=self._sampling_overrides,
+            strata_qwen4_effort_opt_in=self._strata_qwen4_effort_opt_in,
             read_timeout_s=int(self.var_read_timeout.get().strip() or "5400"),
             tool_protocol=self.var_tool_protocol.get().strip() or "auto",
             thought_watchdog_enabled=bool(self.var_thought_watchdog.get()),
@@ -846,6 +853,9 @@ class SettingsDialog(tk.Toplevel):
             "seed": validated.seed,
             "reasoning_effort": validated.reasoning_effort,
             "reasoning_budget_tokens": validated.reasoning_budget_tokens,
+            "qwen4_sampling_profile": validated.qwen4_sampling_profile,
+            "sampling_overrides": dict(validated.sampling_overrides) if validated.sampling_overrides else None,
+            "strata_qwen4_effort_opt_in": validated.strata_qwen4_effort_opt_in,
             "read_timeout_s": validated.read_timeout_s,
             "tool_protocol": validated.tool_protocol,
             "thought_watchdog_enabled": validated.thought_watchdog_enabled,
