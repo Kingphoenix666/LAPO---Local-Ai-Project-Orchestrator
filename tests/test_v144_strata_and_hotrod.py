@@ -166,7 +166,7 @@ class TestV144CapabilitiesAndQwen4(unittest.TestCase):
                 insp = adapter.inspect_server()
             self.assertTrue(insp.reachable)
             self.assertTrue(insp.api_ready)
-            self.assertEqual(insp.capabilities.get_capability("metrics_json"), CAPABILITY_UNSUPPORTED)
+            self.assertEqual(insp.capabilities.get_capability("metrics_json"), CAPABILITY_UNKNOWN)
             self.assertEqual(insp.capabilities.get_capability("model_scan_cli"), CLI_UNAVAILABLE)
             self.assertEqual(insp.capabilities.get_capability("loop"), CAPABILITY_UNKNOWN)
 class TestV144ReasoningPolicy(unittest.TestCase):

@@ -319,6 +319,13 @@ class SettingsDialog(tk.Toplevel):
         ttk.Checkbutton(h2, text="Auto-Verify (Unattended)", variable=self.var_unattended_auto_verify).pack(side="left", padx=(0, 16))
         ttk.Checkbutton(h2, text="Auto-Install Node Deps (npm pre-flight)", variable=self.var_auto_install_deps).pack(side="left", padx=(0, 16))
         ttk.Checkbutton(h2, text="Qwen4 Thinking Sampling", variable=self.var_qwen4_sampling_profile).pack(side="left")
+        ttk.Label(
+            f_hyg,
+            text="Qwen4 Thinking Sampling applies only to verified Strata Qwen4 runtimes, preserves default temperature (0.15), and is skipped when reasoning_effort=none.",
+            style="Muted.TLabel",
+            wraplength=760,
+            justify="left",
+        ).pack(anchor="w", pady=(0, 6))
         h3 = ttk.Frame(f_hyg, style="Panel.TFrame")
         h3.pack(fill="x")
         ttk.Label(h3, text="Max Turns:").pack(side="left")

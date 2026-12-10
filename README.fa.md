@@ -4,7 +4,7 @@
 
 <p align="center"><strong>ارکستراتور خودکار و فازبندی‌شده برای اجرای پروژه‌های واقعی روی مدل‌های محلی سازگار با OpenAI API</strong></p>
 
-<p align="center"><a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.7"><img src="https://img.shields.io/badge/Release-v1.4.7-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-195%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#شروع-سریع"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-0F766E?style=flat-square" alt="Interface" /></a></p>
+<p align="center"><a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.8"><img src="https://img.shields.io/badge/Release-v1.4.8-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-220%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#شروع-سریع"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-0F766E?style=flat-square" alt="Interface" /></a></p>
 
 <p align="center"><a href="README.md"><strong>English</strong></a> &nbsp;|&nbsp; <strong>فارسی</strong> &nbsp;|&nbsp; <a href="CHANGELOG.md"><strong>تاریخچه تغییرات (Changelog)</strong></a></p>
 
@@ -34,30 +34,61 @@
 
 ---
 
+## تغییرات نسخه v1.4.8
+- **افزایش صحت منطق استدلال و نمونه‌برداری Qwen4:** جلوگیری از ارسال هم‌زمان `reasoning_effort` و `reasoning_budget_tokens` روی موتورهای تأییدشدهٔ Strata Qwen4 با خطای شفاف پیش از درخواست HTTP، حذف خودکار پروفایل Thinking-mode هنگام `reasoning_effort="none"` (با حفظ `sampling_overrides` صریح کاربر)، و رد کردن مقادیر غیرمتناهی (`NaN`/`Infinity`) یا بولی در تنظیمات نمونه‌برداری.
+- **تفکیک دقیق تشخیص `/metrics` (`unavailable` در برابر `unsupported`):** باقی ماندن قابلیت `metrics_json` در حالت `unknown` هنگام بازگشت صفحهٔ HTML از پروکسی Strata Desktop، بدنهٔ خالی، JSON نامعتبر یا خطای شبکه (تخصیص `unsupported` صرفاً به خطاهای قطعی غیر-HTML مانند `404`/`405`/`501`) به همراه ثبت فیلد تشخیصی پاک‌سازی‌شدهٔ `strata_metrics_fetch` در `usage.json` و گزارش نهایی.
+- **ابزار مستقل و فقط‌خواندنی ثبت شواهد بنچمارک (`lapo.benchmark_capture`):** ابزار CLI بدون وابستگی خارجی برای نمونه‌برداری زمان‌دار از `nvidia-smi` (با گزارش صریح بیشینه/میانگین نمونه‌برداری‌شده)، ثبت متادیتای ایمن CLI استراتا، محاسبهٔ هش `SHA-256` خروجی‌ها و تفکیک کامل `operator_declared_mode` از `observed_runtime_mode`.
+- **اعتبارسنج قطعی آرتیفکت‌های بنچمارک (`lapo.benchmark_artifacts`):** ابزار فقط‌خواندنی برای بررسی `usage.json`، ساختار HTML، بلوک JSON `importmap`، اسکریپت ماژول، تفکیک وابستگی‌های خارجی CDN از فایل‌های محلی، تطبیق هش `SHA-256` و چک اختیاری سینتکس `node --check` با تفکیک شفاف `missing_evidence` از `checks_failed` (`220 passed` در تست محلی).
 ## تغییرات نسخه v1.4.7
-- **پشتیبانی دقیق `reasoning_effort` برای Qwen4 روی Strata `q4_lite` (`>= 0.1.77`):** تشخیص فقط‌خواندنی نسخهٔ مستقل موتور `q4_lite` از CLI استراتا و فعال‌سازی ارسال معتبر `reasoning_effort` (`low`/`medium`/`high`/`xhigh`) صرفاً برای مدل‌های Qwen4 تطبیق‌یافته روی استراتا، بدون شل کردن گاردها برای سایر مدل‌ها یا سرورهای دیگر.
-- **پروفایل اختیاری نمونه‌برداری Thinking برای Qwen4 (GUI، CLI و Config):** افزودن `qwen4_sampling_profile` (فلگ‌های `--qwen4-sampling-profile` و `--temperature` و چک‌باکس **Qwen4 Thinking Sampling** در پنجرهٔ `SettingsDialog` با پیش‌فرض خاموش) برای اعمال پارامترهای رسمی Thinking-mode (`top_p=0.95`، `top_k=20`، `min_p=0.0`، `presence_penalty=0.0`، `repetition_penalty=1.0`) بدون تغییر در پیش‌فرض `temperature=0.15` خود LAPO.
-- **تله‌متری صادقانه و تست‌های رگرسیون جدید:** حفظ گزارش صریح `unavailable` هنگام بازگشت HTML از `/metrics` در پروکسی Strata Desktop به‌همراه ۸ تست رگرسیون اختصاصی (`195 passed`).
-- **بنچمارک واقعی Qwen4 (`Loop 2-Step` در برابر `DFlash2`):** اجرای کامل و بدون خطای پروژهٔ ۹ فازی (`0` خطا، `0` Retry و بالای `94%` کش KV) همراه با فایل‌های خام خروجی در [`examples/qwen4-strata-benchmark/`](examples/qwen4-strata-benchmark/).
+- **پشتیبانی دقیق `reasoning_effort` برای Qwen4 روی Strata `q4_lite` (`>= 0.1.77`):** تشخیص فقط‌خواندنی نسخهٔ مستقل موتور `q4_lite` از CLI استراتا و فعال‌سازی ارسال معتبر `reasoning_effort` (`none`/`low`/`medium`/`high`/`xhigh`) صرفاً برای مدل‌های Qwen4 تطبیق‌یافته روی استراتا، بدون شل کردن گاردها برای سایر مدل‌ها یا سرورهای دیگر.
+- **پروفایل اختیاری نمونه‌برداری Thinking برای Qwen4 (GUI، CLI و Config):** افزودن `qwen4_sampling_profile` (فلگ‌های `--qwen4-sampling-profile` و `--temperature` و چک‌باکس **Qwen4 Thinking Sampling** در پنجرهٔ `SettingsDialog` با پیش‌فرض خاموش) بدون تغییر در پیش‌فرض `temperature=0.15` خود LAPO.
+- **آرشیو خروجی‌های تاریخی بنچمارک Qwen4:** نگهداری فایل‌های خام `usage.json` و HTML خروجی فاز ۹ بدون ویرایش دستی در [`examples/qwen4-strata-benchmark/`](examples/qwen4-strata-benchmark/).
 ---
-## بنچمارک واقعی: Qwen4 روی Strata 0.2.29 (`Loop 2-Step` در برابر `DFlash2`)
-دو اجرای کنترل‌شده و کاملاً خودکار روی یک پروژهٔ ۹ فازی ساخت اپلیکیشن تعاملی گل سه‌بعدی PBR با Three.js و اسکریپت باندلر تک‌فایل (`realistic-3d-flower.html`) روی سخت‌افزار و تنظیمات یکسان LAPO انجام شد:
-- **سخت‌افزار:** NVIDIA GeForce RTX 4070 (12 GB VRAM)، پردازنده Intel Core i5-13600K، رم 32 GB
-- **موتور و مدل:** Strata App `0.2.29` / Control `0.1.78` / Engine `q4_lite 0.1.77` (`cuda`)، مدل `qwen4-35b-a3b-gsq-rco-iq3_xxs` با کانتکست `512K`
-- **تنظیمات یکسان LAPO:** `reasoning_effort="xhigh"`، `temperature=1.0`، `seed=42`، `qwen4_sampling_profile=true`، `max_gen_tokens=65536`، `thought_watchdog_max_chars=131072` ([نمونه JSON تنظیمات](examples/qwen4-strata-benchmark/lapo_qwen4_xhigh_preset.json))
-- **نکتهٔ معماری استراتا:** در موتور `q4_lite`، دو قابلیت **Loop (2 steps)** و **Speculative Drafting (`DFlash2` / `MTP`)** هم‌زمان فعال نمی‌شوند و جایگزین یکدیگرند.
-| شاخص | Run B — `Loop (2 steps): On`، `Drafting: Off (MTP auto)` | Run C — `Drafting: DFlash2`، `Loop: Off` | مقایسه (Run C نسبت به Run B) |
+## بنچمارک تاریخی (`v1.4.7`، نمونهٔ `N=1` با پیکربندی اعلام‌شده توسط اپراتور): Qwen4 روی Strata 0.2.29
+دو اجرای خودکار روی پروژهٔ ۹ فازی ساخت اپلیکیشن تعاملی گل سه‌بعدی PBR با Three.js و اسکریپت باندلر تک‌فایل (`realistic-3d-flower.html`) روی سخت‌افزار و تنظیمات یکسان LAPO ثبت شدند:
+- **تعداد نمونه و دامنه:** `N=1` به ازای هر پیکربندی (مقایسهٔ تک‌اجرا؛ فاقد ادعای معناداری آماری چندباره).
+- **سخت‌افزار:** NVIDIA GeForce RTX 4070 (12 GB VRAM)، پردازنده Intel Core i5-13600K، رم 32 GB.
+- **موتور و مدل:** Strata App `0.2.29` / Control `0.1.78` / Engine `q4_lite 0.1.77` (`cuda`)، مدل `qwen4-35b-a3b-gsq-rco-iq3_xxs` با کانتکست `512K`.
+- **تنظیمات یکسان LAPO:** `reasoning_effort="xhigh"`، `temperature=1.0`، `seed=42`، `qwen4_sampling_profile=true`، `max_gen_tokens=65536`، `thought_watchdog_max_chars=131072` ([نمونه JSON پاک‌سازی‌شده](examples/qwen4-strata-benchmark/lapo_qwen4_xhigh_preset.json)).
+- **شفاف‌سازی تله‌متری حالت اجرا:** به‌دلیل بازگشت صفحهٔ HTML از پروکسی `/metrics` در Strata Desktop، مقدار `observed_runtime_mode` در این دو اجرا **در دسترس نبود** (`strata_telemetry_delta: null`). بنابراین برچسب‌های `Loop (2 steps)` و `DFlash2` بیانگر **پیکربندی اعلام‌شده توسط اپراتور (`operator-declared`)** هستند و نه تله‌متری مستقل موتور.
+| شاخص | Run B — پیکربندی اعلام‌شده `Loop (2 steps): On`، `Drafting: Off (MTP auto)` (`N=1`) | Run C — پیکربندی اعلام‌شده `Drafting: DFlash2`، `Loop: Off` (`N=1`) | توضیح / تعریف دقیق |
 | :--- | :--- | :--- | :--- |
-| **مدت زمان کل (۹ فاز)** | **۱۲۶.۵ دقیقه** (`2h 06m 28s`) | **۸۹.۷ دقیقه** (`1h 29m 42s`) | **۳۶.۸ دقیقه سریع‌تر (`29.1%-` / `1.41x`)** |
-| **نرخ مؤثر تولید خروجی (کل مسیر)** | `~65.6 tok/s` | **`~102.2 tok/s`** | **۵۵.۹٪ سریع‌تر** |
-| **تعداد درخواست API / فراخوانی ابزار** | `236` / `306` | **`187` / `236`** | ۲۰.۸٪ درخواست کمتر |
-| **توکن خروجی (تفکر / کد و ابزار)** | `497,464` (`367,320` دقیق = `73.84%` / `130,144`) | `550,024` (`425,421` تخمینی = `77.35%` / `124,603`) | ۱۵.۸٪ تفکر بیشتر (طبیعی با خاموش شدن Loop) |
-| **نرخ استفادهٔ مجدد کش (KV Prefix Reuse)** | **95.86%** (`9.88M / 10.31M`) | **94.63%** (`7.31M / 7.72M`) | هر دو بالای ۹۴٪ |
-| **خطا / Retry / Compaction** | `0` / `0` / `0` | **`0` / `0` / `0`** | پایداری ۱۰۰٪ در هر دو اجرا |
-| **فعال‌شدن Thought Watchdog** | `0` بار | `2` بار (بازیابی سالم بدون خطا) | عملکرد ایمن در زنجیرهٔ طولانی `xhigh` |
-| **پیک دما و توان مصرفی GPU (مشاهده‌شده)** | حداکثر `~55°C` / پیک `~120W` | حداکثر `~62°C` / پیک `~150W` | پیک مصرف بالاتر در تأیید موازی DFlash2 |
-| **خروجی تک‌فایل خام** | [`run_b_loop2step/realistic-3d-flower.html`](examples/qwen4-strata-benchmark/run_b_loop2step/realistic-3d-flower.html) (`102.7 KB`، [usage.json](examples/qwen4-strata-benchmark/run_b_loop2step/usage.json)) | [`run_c_dflash2/realistic-3d-flower.html`](examples/qwen4-strata-benchmark/run_c_dflash2/realistic-3d-flower.html) (`108.5 KB`، [usage.json](examples/qwen4-strata-benchmark/run_c_dflash2/usage.json)) | Run C بدون باگ مشهود + ساخت خودکار `test_bundle.py` |
-> **صداقت بنچمارک:** هر دو فایل `.html` خروجی بدون کوچک‌ترین ویرایش دستی مستقیماً از فاز ۹ ذخیره شده‌اند تا مقایسه برای کاربران واقعی باشد. در **Run B** دکمهٔ بستن منو داخل پنل قرار گرفته (با رفرش صفحه دوباره ظاهر می‌شود) و چند قطرهٔ شبنم داخل گلبرگ/غنچه افتاده‌اند؛ اما در **Run C** مدل هر دو مورد را از فاز ۱ پیش‌بینی کرده و خروجی تمیز بدون باگ مشهود تحویل داده است.
+| **مدت زمان کل دیواری (۹ فاز)** | `126.5 min` (`7587.84 s`) | `89.7 min` (`5381.88 s`) | `36.8` دقیقه کمتر (`-29.1%` / `1.41x` سریع‌تر) |
+| **نرخ گذردهی پایان‌به‌پایان خروجی** | `~65.6 tok/s` | `~102.2 tok/s` | حاصل تقسیم `completion_tokens / elapsed_seconds` در کل جلسه (شامل زمان ابزارها؛ **نه** سرعت مستقیم Decode موتور) |
+| **درخواست API / فراخوانی ابزار** | `236` / `306` | `187` / `236` | شمارنده‌های ثبت‌شدهٔ جلسه در LAPO |
+| **توکن خروجی (تفکر / غیرتفکر)** | `497,464` (`367,320` دقیق = `73.84%` / `130,144`) | `550,024` (`425,421` تخمینی = `77.35%` / `124,603`) | توکن تفکر داخل `completion_tokens` لحاظ شده است |
+| **استفادهٔ مجدد از کش KV** | `95.86%` (`9,884,185 / 10,310,601`) | `94.63%` (`7,309,285 / 7,724,258`) | نسبت `prompt_tokens_reused / prompt_tokens` |
+| **خطا / Retry / Compaction در جلسهٔ LAPO** | `0` / `0` / `0` | `0` / `0` / `0` | صرفاً شمارنده‌های جلسه (تضمین‌کنندهٔ بی‌نقصی بصری یا مرورگر نیست) |
+| **فعال‌شدن Thought Watchdog** | `0` بار | `2` بار (بازیابی سالم) | بدون ثبت خطای جلسه |
+| **دما و توان GPU (ثبت ماشینی)** | `ثبت‌نشده` (`Not captured`) | `ثبت‌نشده` (`Not captured`) | مقدار `system_hardware_snapshot` در `usage.json` نسخهٔ `v1.4.7` برابر `null` است؛ برای اجراهای جدید از `lapo.benchmark_capture` استفاده کنید |
+| **خروجی‌های خام آرشیوشده** | [`run_b_loop2step/realistic-3d-flower.html`](examples/qwen4-strata-benchmark/run_b_loop2step/realistic-3d-flower.html) (`102.7 KB`، [usage.json](examples/qwen4-strata-benchmark/run_b_loop2step/usage.json)) | [`run_c_dflash2/realistic-3d-flower.html`](examples/qwen4-strata-benchmark/run_c_dflash2/realistic-3d-flower.html) (`108.5 KB`، [usage.json](examples/qwen4-strata-benchmark/run_c_dflash2/usage.json)) | بدون ویرایش دستی؛ Three.js را از CDN خارجی `unpkg.com` بارگذاری می‌کند (کاملاً آفلاین نیست) |
+> **نتیجهٔ اعتبارسنجی آرتیفکت‌ها و نکات مهم:** اجرای `python -m lapo.benchmark_artifacts validate --run-dir <dir> --expected-phases 9 --check-js-syntax` روی هر دو پوشه وضعیت `passed_with_missing_evidence` (`Passed: 8 | Failed: 0 | Missing Evidence: 4`) برمی‌گرداند؛ یعنی ساختار HTML، بلوک `importmap`، اسکریپت ماژول و سینتکس JS با `node --check` (صرفاً سینتکس، نه اجرای واقعی WebGL در مرورگر) تأیید شده، اما وابستگی CDN خارجی `unpkg.com` و نبود فایل‌های تله‌متری/سخت‌افزاری در نسخهٔ `v1.4.7` صریحاً گزارش می‌شود. در بررسی بصری دستی، در **Run B** دکمهٔ بستن پنل داخل `#ui-panel` قرار داشت (رفرش صفحه آن را برمی‌گرداند) و چند شبنم داخل گلبرگ افتاده بود، در حالی که در **Run C** دکمهٔ `#toggle-ui` بیرون پنل و بدون ایراد بصری مشهود بود.
+### ثبت و اعتبارسنجی شواهد بنچمارک (نسخهٔ v1.4.8 به بعد)
+</div>
+```powershell
+# Windows (PowerShell) — شروع نمونه‌برداری فقط‌خواندنی هم‌زمان با اجرا (توقف با Ctrl+C)
+python -m lapo.benchmark_capture `
+  --output-dir .\benchmark-evidence\run_c_dflash2 `
+  --label run_c_dflash2 `
+  --model-id qwen4-35b-a3b-gsq-rco-iq3_xxs `
+  --declared-loop-mode off `
+  --declared-drafting-mode dflash2 `
+  --interval-seconds 1
+```
+```bash
+# Linux — دستور معادل نمونه‌برداری فقط‌خواندنی
+python3 -m lapo.benchmark_capture \
+  --output-dir ./benchmark-evidence/run_c_dflash2 \
+  --label run_c_dflash2 \
+  --model-id qwen4-35b-a3b-gsq-rco-iq3_xxs \
+  --declared-loop-mode off \
+  --declared-drafting-mode dflash2 \
+  --interval-seconds 1
+# اتصال فیلدهای مجاز usage.json و محاسبه هش SHA-256، سپس اعتبارسنجی
+python3 -m lapo.benchmark_capture --finalize-only --output-dir ./benchmark-evidence/run_c_dflash2 --label run_c_dflash2 --usage-json ./workspace/.orchestrator/usage.json --artifact ./workspace/realistic-3d-flower.html
+python3 -m lapo.benchmark_artifacts validate --run-dir examples/qwen4-strata-benchmark/run_c_dflash2 --expected-phases 9 --check-js-syntax
+```
+<div dir="rtl">
 ## تغییرات نسخه v1.4.6
 - **سازگاری کامل و تست‌های Regression برای Strata 0.2.29:** افزودن تست‌های جامع برای تفکیک نسخهٔ مؤلفه‌ها (`app: 0.2.29`، `control: 0.1.77` و نسخهٔ مستقل هر موتور از جمله `0.1.77` با `mtp`/`dflash2` و `0.1.72` / `hotrod_qwen`)، شناسه‌های مدل Custom تا ۱۲۸ کاراکتر، پاسخ‌های دارای Code Fence بلافاصله پس از `</think>` و مسیر Fallback مربوط به `stream_options={"include_usage": True}`.
 - **پشتیبانی اختیاری از `seed` (`RuntimeConfig`، CLI `--seed` و پنجرهٔ Settings):** ارسال شرطی `seed` در payload فقط هنگام تعیین توسط کاربر (بدون تحمیل به سایر سرورهای OpenAI-compatible) در کنار `temperature=0.15` صریح جهت تکرارپذیری Tool Calling.
@@ -95,7 +126,7 @@ pip install -e .
 
 <div dir="rtl">
 
-یا فایل `.whl` آماده را مستقیماً از بخش [GitHub Releases](https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.7) دریافت و نصب کنید.
+یا فایل `.whl` آماده را مستقیماً از بخش [GitHub Releases](https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.8) دریافت و نصب کنید.
 
 ### ۲. اجرای LAPO
 
