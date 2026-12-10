@@ -104,6 +104,10 @@ class SettingsDialog(tk.Toplevel):
         self.var_reasoning_effort = tk.StringVar(value=str(raw_eff) if raw_eff else "inherit")
         raw_bud = state.get("reasoning_budget_tokens")
         self.var_reasoning_budget = tk.StringVar(value="" if raw_bud is None else str(raw_bud))
+        self.var_qwen4_sampling_profile = tk.BooleanVar(value=bool(state.get("qwen4_sampling_profile", False)))
+        raw_samp = state.get("sampling_overrides")
+        self._sampling_overrides = dict(raw_samp) if isinstance(raw_samp, dict) else None
+        self._strata_qwen4_effort_opt_in = bool(state.get("strata_qwen4_effort_opt_in", False))
         self.var_read_timeout = tk.StringVar(value=str(state.get("read_timeout_s", 5400)))
         self.var_tool_protocol = tk.StringVar(value=str(state.get("tool_protocol", "auto")))
         self.var_thought_watchdog = tk.BooleanVar(value=bool(state.get("thought_watchdog_enabled", True)))
@@ -313,7 +317,8 @@ class SettingsDialog(tk.Toplevel):
         h2 = ttk.Frame(f_hyg, style="Panel.TFrame")
         h2.pack(fill="x", pady=(0, 6))
         ttk.Checkbutton(h2, text="Auto-Verify (Unattended)", variable=self.var_unattended_auto_verify).pack(side="left", padx=(0, 16))
-        ttk.Checkbutton(h2, text="Auto-Install Node Deps (npm pre-flight)", variable=self.var_auto_install_deps).pack(side="left")
+        ttk.Checkbutton(h2, text="Auto-Install Node Deps (npm pre-flight)", variable=self.var_auto_install_deps).pack(side="left", padx=(0, 16))
+        ttk.Checkbutton(h2, text="Qwen4 Thinking Sampling", variable=self.var_qwen4_sampling_profile).pack(side="left")
         h3 = ttk.Frame(f_hyg, style="Panel.TFrame")
         h3.pack(fill="x")
         ttk.Label(h3, text="Max Turns:").pack(side="left")
@@ -732,6 +737,7 @@ class SettingsDialog(tk.Toplevel):
             self.var_strata_telemetry.set(True)
             self.var_unattended_auto_verify.set(True)
             self.var_auto_install_deps.set(True)
+            self.var_qwen4_sampling_profile.set(False)
             self.var_max_turns.set("5000")
             self.var_max_elapsed.set("")
             self.var_max_errors.set("")
@@ -812,6 +818,9 @@ class SettingsDialog(tk.Toplevel):
             seed=(int(self.var_seed.get().strip()) if self.var_seed.get().strip() else None),
             reasoning_effort=self.var_reasoning_effort.get().strip() or None,
             reasoning_budget_tokens=_parse_optional_budget_input(self.var_reasoning_budget.get()),
+            qwen4_sampling_profile=bool(self.var_qwen4_sampling_profile.get()),
+            sampling_overrides=self._sampling_overrides,
+            strata_qwen4_effort_opt_in=self._strata_qwen4_effort_opt_in,
             read_timeout_s=int(self.var_read_timeout.get().strip() or "5400"),
             tool_protocol=self.var_tool_protocol.get().strip() or "auto",
             thought_watchdog_enabled=bool(self.var_thought_watchdog.get()),
@@ -846,6 +855,9 @@ class SettingsDialog(tk.Toplevel):
             "seed": validated.seed,
             "reasoning_effort": validated.reasoning_effort,
             "reasoning_budget_tokens": validated.reasoning_budget_tokens,
+            "qwen4_sampling_profile": validated.qwen4_sampling_profile,
+            "sampling_overrides": dict(validated.sampling_overrides) if validated.sampling_overrides else None,
+            "strata_qwen4_effort_opt_in": validated.strata_qwen4_effort_opt_in,
             "read_timeout_s": validated.read_timeout_s,
             "tool_protocol": validated.tool_protocol,
             "thought_watchdog_enabled": validated.thought_watchdog_enabled,

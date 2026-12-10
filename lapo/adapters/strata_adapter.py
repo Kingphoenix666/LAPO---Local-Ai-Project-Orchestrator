@@ -26,6 +26,8 @@ from lapo.config import (
     RuntimeConfig,
     is_private_network_url,
     resolve_active_proxy,
+    QWEN4_THINKING_SAMPLING_DEFAULTS,
+    normalize_sampling_overrides,
 )
 from lapo.events import EventBus, EventType
 VISION_AVAILABLE = "available"
@@ -464,6 +466,108 @@ class StrataAdapter:
             pass
         return versions
 
+    def _query_strata_cli_engines(self) -> Dict[str, Dict[str, Any]]:
+        """Read-only inventory from `strata components engines` (never mutates/downloads)."""
+        engines: Dict[str, Dict[str, Any]] = {}
+        strata_bin = _resolve_cli_binary("strata")
+        if not strata_bin:
+            return engines
+        try:
+            proc = subprocess.run(
+                [strata_bin, "components", "engines"],
+                shell=False,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=6,
+                encoding="utf-8",
+                errors="replace",
+            )
+            if proc.returncode != 0 or not proc.stdout:
+                return engines
+            current_section: Optional[str] = None
+            for raw_line in proc.stdout.splitlines():
+                stripped = raw_line.strip()
+                if not stripped or stripped.startswith("`") or stripped.lower().startswith("engines on this computer"):
+                    continue
+                if not raw_line.startswith((" ", "\t")):
+                    current_section = stripped.lower()
+                    continue
+                if not current_section:
+                    continue
+                m = re.match(r"^([0-9]+\.[0-9]+\.[0-9A-Za-z._-]+)\s+(.+)$", stripped)
+                if not m:
+                    continue
+                ver = m.group(1)
+                rest = m.group(2)
+                in_use = "in use" in rest.lower()
+                backend = None
+                for bk in ("cuda", "hip", "rocm", "metal", "sycl"):
+                    if bk in rest.lower():
+                        backend = "hip" if bk == "rocm" else bk
+                        break
+                entry = {"version": ver, "backend": backend, "in_use": in_use}
+                if in_use or current_section not in engines:
+                    engines[current_section] = entry
+        except Exception:
+            pass
+        return engines
+    def _query_strata_local_model_config(self, model_id: str) -> Optional[Dict[str, Any]]:
+        """
+        Read-only exact-model inspection via `strata models inspect <model_id>`.
+        Returns only safe, non-sensitive runtime metadata keys when `model_name == model_id`.
+        """
+        mid = str(model_id or "").strip()
+        if not mid:
+            return None
+        strata_bin = _resolve_cli_binary("strata")
+        if not strata_bin:
+            return None
+        try:
+            proc = subprocess.run(
+                [strata_bin, "models", "inspect", mid],
+                shell=False,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=6,
+                encoding="utf-8",
+                errors="replace",
+            )
+            if proc.returncode != 0 or not proc.stdout:
+                return None
+            cfg_path_str: Optional[str] = None
+            for line in proc.stdout.splitlines():
+                m = re.match(r"^\s*Config:\s*(.+?)\s*$", line)
+                if m:
+                    cfg_path_str = m.group(1).strip()
+                    break
+            if not cfg_path_str:
+                return None
+            from pathlib import Path as _Path
+            cfg_path = _Path(cfg_path_str)
+            if not cfg_path.is_file():
+                return None
+            raw_cfg = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+            if not isinstance(raw_cfg, dict):
+                return None
+            if str(raw_cfg.get("model_name") or "").strip() != mid:
+                return None
+            safe: Dict[str, Any] = {}
+            for k in ("exe", "arch", "effort", "drafting", "qwen4_mtp_mode", "thinking"):
+                val = raw_cfg.get(k)
+                if isinstance(val, str) and val.strip():
+                    safe[k] = val.strip()
+            args_list = raw_cfg.get("args")
+            if isinstance(args_list, list):
+                arg_tokens = [str(x).lower() for x in args_list]
+                if "--pack" in arg_tokens:
+                    safe["model_source"] = "strata_pack"
+                elif any(tok.endswith(".gguf") for tok in arg_tokens):
+                    safe["model_source"] = "gguf"
+            return safe or None
+        except Exception:
+            return None
     def discover_models(self) -> Tuple[List[ModelInfo], Optional[str]]:
         installed_map = self._query_strata_cli_installed_models()
         api_ok, api_map, api_err = self._query_api_models()
@@ -748,6 +852,28 @@ class StrataAdapter:
             exact_model_obj = api_map.get(configured_model)
         elif len(api_map) == 1:
             exact_model_obj = next(iter(api_map.values()))
+        local_model_cfg: Optional[Dict[str, Any]] = None
+        if (
+            cli_bin
+            and probe_model_id
+            and isinstance(exact_model_obj, dict)
+            and engine_version is None
+            and "strata" in str(exact_model_obj.get("owned_by") or "").lower()
+        ):
+            local_model_cfg = self._query_strata_local_model_config(probe_model_id)
+            if isinstance(local_model_cfg, dict):
+                arch_exe_blob = f"{local_model_cfg.get('arch', '')} {local_model_cfg.get('exe', '')}".lower()
+                if "q4_lite" in arch_exe_blob or "q4-lite" in arch_exe_blob:
+                    cli_engines = self._query_strata_cli_engines()
+                    q4_eng = cli_engines.get("q4_lite")
+                    if isinstance(q4_eng, dict) and q4_eng.get("version"):
+                        engine_version = str(q4_eng["version"])
+                        component_versions["engine"] = engine_version
+                        component_versions["engine_family"] = "q4_lite"
+                        component_versions["engine_version_source"] = "strata_cli_components_engines"
+                        if q4_eng.get("backend"):
+                            local_model_cfg["backend"] = str(q4_eng["backend"])
+                metadata["strata_local_model_config"] = dict(local_model_cfg)
         installed_map = self._query_strata_cli_installed_models() if (cli_bin and not api_ok) else {}
         installed_model_obj = installed_map.get(configured_model) if configured_model else None
         caps, api_ready, api_unavailable_reason = inspect_runtime_capabilities(
@@ -763,6 +889,8 @@ class StrataAdapter:
             vision_source=vis_src,
             cli_available=bool(cli_bin),
             installed_model_obj=installed_model_obj,
+            engine_version=engine_version,
+            local_model_config=local_model_cfg,
         )
         self.capabilities = caps
         metadata["runtime_capabilities"] = caps.to_dict()
@@ -1120,6 +1248,31 @@ class StrataAdapter:
 
         return assembled_msg, finish_reason, usage_data, timings_data, was_stopped
 
+    def _is_verified_strata_qwen4_runtime(self) -> bool:
+        """True only when connected provider is verified Strata and authoritative engine_family is qwen4."""
+        return (
+            self.capabilities.provider in ("strata", "strata_hotrod")
+            and self.capabilities.engine_family == "qwen4"
+        )
+    def _resolve_qwen4_sampling_payload(self) -> Tuple[Dict[str, Any], Optional[str]]:
+        """
+        Resolve opt-in Qwen4 Thinking-mode sampling overrides strictly scoped to verified Strata Qwen4 runtimes.
+        Never mutates global temperature or sends extra keys to non-Qwen4 / non-Strata providers.
+        """
+        use_profile = bool(getattr(self.config, "qwen4_sampling_profile", False))
+        explicit_overrides = normalize_sampling_overrides(getattr(self.config, "sampling_overrides", None))
+        if not use_profile and not explicit_overrides:
+            return {}, None
+        if not self._is_verified_strata_qwen4_runtime():
+            return {}, (
+                f"provider={self.capabilities.provider}, engine_family={self.capabilities.engine_family}"
+            )
+        merged: Dict[str, Any] = {}
+        if use_profile:
+            merged.update(QWEN4_THINKING_SAMPLING_DEFAULTS)
+        if explicit_overrides:
+            merged.update(explicit_overrides)
+        return merged, None
     def chat_completion(
         self,
         messages: List[Dict[str, Any]],
@@ -1138,7 +1291,16 @@ class StrataAdapter:
         send_reasoning_budget: Optional[int] = None
         if req_reasoning_effort is not None:
             eff_cap = self.capabilities.get_capability("reasoning_effort")
-            if eff_cap == CAPABILITY_SUPPORTED or (eff_cap == CAPABILITY_UNKNOWN and force_reasoning_params):
+            qwen4_opt_in_allowed = (
+                eff_cap == CAPABILITY_UNKNOWN
+                and bool(getattr(self.config, "strata_qwen4_effort_opt_in", False))
+                and self._is_verified_strata_qwen4_runtime()
+            )
+            if (
+                eff_cap == CAPABILITY_SUPPORTED
+                or (eff_cap == CAPABILITY_UNKNOWN and force_reasoning_params)
+                or qwen4_opt_in_allowed
+            ):
                 send_reasoning_effort = req_reasoning_effort
             else:
                 self.events.emit(
@@ -1162,6 +1324,16 @@ class StrataAdapter:
                     data={"field": "reasoning_budget_tokens", "capability": bud_cap},
                     level="warning",
                 )
+        qwen4_sampling_payload, sampling_skip_reason = self._resolve_qwen4_sampling_payload()
+        if sampling_skip_reason is not None:
+            self.events.emit(
+                EventType.LOG,
+                f"[ADAPTER] Omitting Qwen4-scoped sampling overrides for model "
+                f"'{self.config.model_name or 'active'}' at {self.config.api_base_url} "
+                f"({sampling_skip_reason}).",
+                data={"field": "sampling_overrides", "reason": sampling_skip_reason},
+                level="warning",
+            )
         include_stream_options = stream
         retries_used = 0
         last_err: Optional[Exception] = None
@@ -1207,6 +1379,8 @@ class StrataAdapter:
             }
             if self.config.seed is not None:
                 payload["seed"] = int(self.config.seed)
+            if qwen4_sampling_payload:
+                payload.update(qwen4_sampling_payload)
             if include_stream_options and stream:
                 payload["stream_options"] = {"include_usage": True}
 

@@ -185,6 +185,7 @@ def _load_config_from_args(args: argparse.Namespace) -> Tuple[RuntimeConfig, Opt
         ("max_same_file_edits", "max_same_file_edits"),
         ("max_read_probe_streak", "max_read_probe_streak"),
         ("seed", "seed"),
+        ("temperature", "temperature"),
     )
     for arg_attr, cfg_key in nullable_value_map:
         val = getattr(args, arg_attr, None)
@@ -201,6 +202,8 @@ def _load_config_from_args(args: argparse.Namespace) -> Tuple[RuntimeConfig, Opt
         ("no_ast_map", "inject_ast_map_on_compaction", False),
         ("no_strata_telemetry", "strata_telemetry_enabled", False),
         ("no_auto_restore_locked_on_terminal", "auto_restore_locked_on_terminal", False),
+        ("qwen4_sampling_profile", "qwen4_sampling_profile", True),
+        ("strata_qwen4_effort_opt_in", "strata_qwen4_effort_opt_in", True),
     )
     for arg_attr, cfg_key, target_val in flag_overrides:
         if getattr(args, arg_attr, False):

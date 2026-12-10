@@ -58,6 +58,40 @@ def _as_int_or_none(val: Any) -> Optional[int]:
     if isinstance(val, float) and val.is_integer():
         return int(val)
     return None
+MIN_VERIFIED_STRATA_QWEN4_ENGINE_VERSION: Tuple[int, ...] = (0, 1, 77)
+def _parse_semver_tuple(raw: Optional[str]) -> Optional[Tuple[int, ...]]:
+    """Extract numeric version tuple like '0.1.77' or '0.1.77-windows-x86_64' -> (0, 1, 77)."""
+    if not raw or not isinstance(raw, str):
+        return None
+    m = re.search(r"(\d+(?:\.\d+){1,3})", raw.strip())
+    if not m:
+        return None
+    try:
+        return tuple(int(part) for part in m.group(1).split("."))
+    except ValueError:
+        return None
+def _is_verified_strata_qwen4_reasoning_runtime(
+    *,
+    provider: str,
+    engine_family: str,
+    engine_version: Optional[str],
+    model_obj: Optional[Dict[str, Any]],
+) -> bool:
+    """
+    Narrow, versioned compatibility predicate for Strata Qwen4 `q4_lite` runtimes.
+    Requires verified Strata provider, exact active-model object from /v1/models,
+    authoritative `qwen4` engine family, and engine version >= 0.1.77.
+    """
+    if provider not in ("strata", "strata_hotrod"):
+        return False
+    if engine_family != "qwen4":
+        return False
+    if not isinstance(model_obj, dict):
+        return False
+    ver_tuple = _parse_semver_tuple(engine_version)
+    if ver_tuple is None:
+        return False
+    return ver_tuple >= MIN_VERIFIED_STRATA_QWEN4_ENGINE_VERSION
 def _as_str_or_none(val: Any) -> Optional[str]:
     if val is None or isinstance(val, (bool, dict, list)):
         return None
@@ -107,6 +141,7 @@ def _detect_engine_family(
     status: Optional[Dict[str, Any]],
     model_obj: Optional[Dict[str, Any]],
     metrics: Optional[Dict[str, Any]],
+    local_model_config: Optional[Dict[str, Any]] = None,
 ) -> Tuple[str, Optional[str]]:
     """
     Detect engine family ONLY from authoritative metadata fields (never from arbitrary display names alone).
@@ -130,6 +165,10 @@ def _detect_engine_family(
         for k in ("family", "engine_family", "name", "engine", "dialect"):
             if eng.get(k) is not None:
                 candidates.append((f"/metrics.engine.{k}", eng.get(k)))
+    if isinstance(local_model_config, dict):
+        for k in ("engine_family", "arch", "exe"):
+            if local_model_config.get(k) is not None:
+                candidates.append((f"strata_model_config.{k}", local_model_config.get(k)))
     for src_label, raw_val in candidates:
         if isinstance(raw_val, dict):
             val = " ".join(str(v) for v in raw_val.values() if v is not None).lower()
@@ -141,7 +180,7 @@ def _detect_engine_family(
             return "hotrod_deepseek", src_label
         if "hotrod" in val and "qwen" in val:
             return "hotrod_qwen", src_label
-        if "strata-q4" in val or "q4-lite" in val or "qwen4" in val or "qwen-4" in val:
+        if "strata-q4" in val or "q4-lite" in val or "q4_lite" in val or "qwen4" in val or "qwen-4" in val:
             return "qwen4", src_label
         if "deepseek" in val and ("hotrod" in src_label or "looper" in val):
             return "hotrod_deepseek", src_label
@@ -159,6 +198,7 @@ def _detect_model_source(
     status: Optional[Dict[str, Any]],
     model_obj: Optional[Dict[str, Any]],
     metrics: Optional[Dict[str, Any]],
+    local_model_config: Optional[Dict[str, Any]] = None,
 ) -> Tuple[str, Optional[str]]:
     """Detect `.strata` pack vs `gguf` vs `custom` strictly from authoritative metadata."""
     containers: List[Tuple[str, Dict[str, Any]]] = []
@@ -170,6 +210,8 @@ def _detect_model_source(
         containers.append(("/status", status))
     if isinstance(metrics, dict) and isinstance(metrics.get("engine"), dict):
         containers.append(("/metrics.engine", metrics["engine"]))
+    if isinstance(local_model_config, dict):
+        containers.append(("strata_model_config", local_model_config))
     for src_label, obj in containers:
         for k in ("model_source", "source_type", "build_type", "format", "model_format", "pack_type", "file", "model_path"):
             raw = obj.get(k)
@@ -190,6 +232,7 @@ def _detect_backend(
     status: Optional[Dict[str, Any]],
     model_obj: Optional[Dict[str, Any]],
     metrics: Optional[Dict[str, Any]],
+    local_model_config: Optional[Dict[str, Any]] = None,
 ) -> Tuple[str, Optional[str]]:
     containers: List[Tuple[str, Dict[str, Any]]] = []
     if isinstance(status, dict):
@@ -202,6 +245,8 @@ def _detect_backend(
         containers.append(("/metrics.engine", metrics["engine"]))
     if isinstance(metrics, dict) and isinstance(metrics.get("hardware_static"), dict):
         containers.append(("/metrics.hardware_static", metrics["hardware_static"]))
+    if isinstance(local_model_config, dict):
+        containers.append(("strata_model_config", local_model_config))
     for src_label, obj in containers:
         for k in ("backend", "compute_backend", "gpu_backend", "accelerator", "device_backend"):
             raw = obj.get(k)
@@ -271,6 +316,8 @@ def inspect_runtime_capabilities(
     vision_source: Optional[str],
     cli_available: bool,
     installed_model_obj: Optional[Dict[str, Any]] = None,
+    engine_version: Optional[str] = None,
+    local_model_config: Optional[Dict[str, Any]] = None,
 ) -> Tuple[RuntimeCapabilities, bool, Optional[str]]:
     """
     Build normalized tri-state `RuntimeCapabilities`, plus `(api_ready, api_unavailable_reason)`.
@@ -281,9 +328,10 @@ def inspect_runtime_capabilities(
     """
     provider = _detect_provider(props, status, model_obj, metrics, cli_available)
     merged_props = model_props if isinstance(model_props, dict) else props
-    engine_family, fam_src = _detect_engine_family(merged_props, status, model_obj, metrics)
-    model_source, src_src = _detect_model_source(merged_props, status, model_obj, metrics)
-    backend, back_src = _detect_backend(merged_props, status, model_obj, metrics)
+    safe_local_cfg = local_model_config if (provider in ("strata", "strata_hotrod") and isinstance(model_obj, dict)) else None
+    engine_family, fam_src = _detect_engine_family(merged_props, status, model_obj, metrics, safe_local_cfg)
+    model_source, src_src = _detect_model_source(merged_props, status, model_obj, metrics, safe_local_cfg)
+    backend, back_src = _detect_backend(merged_props, status, model_obj, metrics, safe_local_cfg)
     rc = RuntimeCapabilities(
         provider=provider,
         model_id=model_id,
@@ -377,6 +425,17 @@ def inspect_runtime_capabilities(
                 src_label,
             )
             break
+    if rc.get_capability("reasoning_effort") == CAPABILITY_UNKNOWN and _is_verified_strata_qwen4_reasoning_runtime(
+        provider=provider,
+        engine_family=engine_family,
+        engine_version=engine_version,
+        model_obj=model_obj,
+    ):
+        rc.set_capability(
+            "reasoning_effort",
+            CAPABILITY_SUPPORTED,
+            f"strata_qwen4_compat(q4_lite={engine_version})",
+        )
     for src_label, obj in cap_sources:
         flag = _extract_explicit_cap_flag(
             obj,
