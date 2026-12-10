@@ -393,9 +393,12 @@ class TestQwen4StrataCompat(unittest.TestCase):
                     workspace_dir=Path(tmp),
                 )
                 collected = dlg._collect_and_validate()
+                self.assertTrue(dlg.var_qwen4_sampling_profile.get())
                 self.assertTrue(collected["qwen4_sampling_profile"])
                 self.assertEqual(collected["sampling_overrides"], {"top_k": 20})
                 self.assertTrue(collected["strata_qwen4_effort_opt_in"])
+                dlg.var_qwen4_sampling_profile.set(False)
+                self.assertFalse(dlg._collect_and_validate()["qwen4_sampling_profile"])
                 dlg.destroy()
         finally:
             tk_root.destroy()

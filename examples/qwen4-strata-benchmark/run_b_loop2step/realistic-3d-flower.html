@@ -1,0 +1,2775 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Hyper-Realistic 3D Flower — Three.js r170 Studio</title>
+  <style>
+    /* ---------- Full-viewport dark studio layout ---------- */
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+    }
+    body {
+      font-family: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+      background: radial-gradient(ellipse at 50% 38%, #171b22 0%, #090b0e 100%);
+      color: #e8e6e3;
+    }
+    /* Mount point filled by renderer.domElement (Phase 3 createStudioScene) */
+    #canvas-container {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+    }
+    #canvas-container canvas { display: block; }
+
+    /* ---------- Glassmorphism floating control panel ---------- */
+    #ui-panel {
+      position: fixed;
+      top: 20px;
+      right: 20px;
+      z-index: 10;
+      width: 302px;
+      max-height: calc(100vh - 40px);
+      overflow-y: auto;
+      padding: 18px 18px 16px;
+      border-radius: 16px;
+      background: rgba(20, 24, 32, 0.55);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      backdrop-filter: blur(16px) saturate(1.3);
+      -webkit-backdrop-filter: blur(16px) saturate(1.3);
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+      transition: transform 0.35s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.35s ease;
+    }
+    #ui-panel.ui-hidden {
+      transform: translateX(calc(100% + 40px));
+      opacity: 0;
+      pointer-events: none;
+    }
+    #ui-panel::-webkit-scrollbar { width: 6px; }
+    #ui-panel::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.18);
+      border-radius: 3px;
+    }
+
+    .panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+    }
+    .panel-title {
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: #f2ede7;
+    }
+    #toggle-ui {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.08);
+      color: #e8e6e3;
+      font-size: 14px;
+      line-height: 1;
+      cursor: pointer;
+      transition: background 0.2s ease, transform 0.2s ease;
+    }
+    #toggle-ui:hover { background: rgba(255, 255, 255, 0.16); }
+    #toggle-ui:active { transform: scale(0.94); }
+
+    .control-group { margin-bottom: 15px; }
+    .control-label {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      font-size: 12px;
+      letter-spacing: 0.04em;
+      color: #b8b4ae;
+      margin-bottom: 7px;
+    }
+    .control-label .val {
+      font-variant-numeric: tabular-nums;
+      color: #e8e6e3;
+      font-size: 12px;
+    }
+
+    /* Checkbox row (auto-rotate) */
+    .check-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 13px;
+      color: #d8d4ce;
+      cursor: pointer;
+      user-select: none;
+    }
+    #auto-rotate {
+      width: 16px;
+      height: 16px;
+      accent-color: #e8556a;
+      cursor: pointer;
+    }
+
+    /* Range sliders */
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 4px;
+      border-radius: 2px;
+      background: rgba(255, 255, 255, 0.16);
+      outline: none;
+      cursor: pointer;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      background: #e8e6e3;
+      border: 1px solid rgba(0, 0, 0, 0.35);
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+      transition: transform 0.15s ease;
+    }
+    input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.15); }
+    input[type="range"]::-moz-range-thumb {
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      background: #e8e6e3;
+      border: 1px solid rgba(0, 0, 0, 0.35);
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+      cursor: pointer;
+    }
+    input[type="range"]::-moz-range-track {
+      height: 4px;
+      border-radius: 2px;
+      background: rgba(255, 255, 255, 0.16);
+    }
+
+    /* Theme selector buttons */
+    .theme-row {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+    }
+    .theme-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 5px;
+      padding: 8px 4px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.06);
+      color: #b8b4ae;
+      font-size: 11px;
+      letter-spacing: 0.03em;
+      cursor: pointer;
+      transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+    }
+    .theme-btn:hover { background: rgba(255, 255, 255, 0.12); color: #e8e6e3; }
+    .theme-btn.active {
+      border-color: rgba(232, 85, 106, 0.65);
+      background: rgba(232, 85, 106, 0.16);
+      color: #ffffff;
+    }
+    .theme-btn .swatch {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+    }
+  </style>
+</head>
+<body>
+  <!-- Full-viewport WebGL mount point (renderer.domElement is appended here by createStudioScene) -->
+  <div id="canvas-container"></div>
+
+  <!-- Floating glassmorphism control panel (collapse/expand wired in main.js via #toggle-ui) -->
+  <div id="ui-panel">
+    <div class="panel-header">
+      <span class="panel-title">Bloom Studio</span>
+      <button id="toggle-ui" type="button" aria-expanded="true" aria-controls="ui-panel" title="Collapse / expand panel">&#10005;</button>
+    </div>
+
+    <div class="control-group">
+      <label class="check-row" for="auto-rotate">
+        <input type="checkbox" id="auto-rotate" checked>
+        <span>Auto-Rotate</span>
+      </label>
+    </div>
+
+    <div class="control-group">
+      <div class="control-label">
+        <span>Rotation Speed</span>
+        <span class="val">0.4</span>
+      </div>
+      <input type="range" id="rotation-speed" min="0" max="2" step="0.01" value="0.4">
+    </div>
+
+    <div class="control-group">
+      <div class="control-label">
+        <span>Bloom Openness</span>
+        <span class="val">0.85</span>
+      </div>
+      <input type="range" id="bloom-openness" min="0" max="1" step="0.01" value="0.85">
+    </div>
+
+    <div class="control-group">
+      <div class="control-label">
+        <span>Studio Light Angle</span>
+        <span class="val">35&deg;</span>
+      </div>
+      <input type="range" id="light-angle" min="0" max="360" step="1" value="35">
+    </div>
+
+    <div class="control-group">
+      <div class="control-label"><span>Color Theme</span></div>
+      <div class="theme-row">
+        <button class="theme-btn active" type="button" data-theme="crimson">
+          <span class="swatch" style="background:#a4132a;"></span>
+          <span>Crimson</span>
+        </button>
+        <button class="theme-btn" type="button" data-theme="peach">
+          <span class="swatch" style="background:#d97e54;"></span>
+          <span>Peach</span>
+        </button>
+        <button class="theme-btn" type="button" data-theme="ivory">
+          <span class="swatch" style="background:#e8dcc4;"></span>
+          <span>Ivory</span>
+        </button>
+        <button class="theme-btn" type="button" data-theme="violet">
+          <span class="swatch" style="background:#6a3fb4;"></span>
+          <span>Violet</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Three.js r170 import map (kept untouched by bundle.ps1) -->
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+    }
+  }
+  </script>
+
+  <!-- App entry point (bundle.ps1 replaces this tag with the inlined module body) -->
+  <script type="module">
+/* =====================================================================
+ * realistic-3d-flower.html - single-file standalone build.
+ * Generated by bundle.ps1 from index.html + the six ES modules below.
+ * Three.js r170 is loaded via the importmap above (kept untouched).
+ * Do not edit by hand - change src/*.js and re-run bundle.ps1.
+ * ===================================================================== */
+// ---- Hoisted external imports (deduplicated) ----
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+// ===== src/textures.js =====
+/**
+ * textures.js — procedural botanical Canvas2D PBR maps (Phase 4).
+ *
+ * Deterministic, seed-controlled texture sets for petals, leaves, and stem, generated
+ * entirely on offscreen HTML5 canvases — zero external image assets. Conforms to
+ * Skills/procedural-botanical-pbr and ARCHITECTURE.md §3.1:
+ *
+ *  - Self-contained seeded 2D value noise + 4-octave FBM; fully deterministic for a
+ *    given seed (no native RNG calls anywhere in the generation paths).
+ *  - Albedo maps use THREE.SRGBColorSpace; data maps (bump / roughness) stay linear
+ *    (THREE.NoColorSpace). Every texture gets anisotropy = 4 and needsUpdate = true.
+ *  - Petal veins radiate from UV bottom-center (0.5, 0.0) toward the top and side
+ *    edges: fine, curved, subtly branching.
+ *  - Leaf maps: sharp central vertical midrib at u = 0.5 plus asymmetric curved
+ *    lateral veins branching upward at ~35–45°.
+ *  - Stem maps: fine vertical fibrous striations + low-frequency organic mottling.
+ *
+ * Sepals reuse createLeafMaps() outputs (tinted via material color in Phase 5) —
+ * there are no sepal-specific maps.
+ *
+ * All private top-level helpers are `tex*`-prefixed (ARCHITECTURE.md §1.4) so the
+ * Phase 9 bundler can concatenate module bodies without identifier collisions.
+ */
+
+
+/* ------------------------------------------------------------------ */
+/* Deterministic noise core                                            */
+/* ------------------------------------------------------------------ */
+
+/** Integer lattice hash → float in [0, 1). Deterministic for a given seed. */
+function texHash2(ix, iy, seed) {
+  let h = Math.imul(ix, 0x27d4eb2d) ^ Math.imul(iy, 0x165667b1) ^ Math.imul(seed, 0x9e3779b1);
+  h = Math.imul(h ^ (h >>> 15), 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+
+/** Smoothstep used for value-noise interpolation. */
+function texSmooth(t) {
+  return t * t * (3 - 2 * t);
+}
+
+/** Seeded 2D value noise in [0, 1] via bilinear interpolation of hashed lattice. */
+function texValueNoise2(x, y, seed) {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = texSmooth(x - ix);
+  const fy = texSmooth(y - iy);
+  const a = texHash2(ix, iy, seed);
+  const b = texHash2(ix + 1, iy, seed);
+  const c = texHash2(ix, iy + 1, seed);
+  const d = texHash2(ix + 1, iy + 1, seed);
+  return a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy;
+}
+
+/** 4-octave fractal Brownian motion over texValueNoise2, normalized to [0, 1]. */
+function texFbm(x, y, seed, octaves = 4, lacunarity = 2.0, gain = 0.5) {
+  let sum = 0;
+  let amp = 1;
+  let norm = 0;
+  for (let o = 0; o < octaves; o++) {
+    sum += amp * texValueNoise2(x, y, seed + o * 1013);
+    norm += amp;
+    x *= lacunarity;
+    y *= lacunarity;
+    amp *= gain;
+  }
+  return sum / norm;
+}
+
+/** Seeded mulberry32 PRNG for deterministic placement jitter (never native RNG). */
+function texRng(seed) {
+  let s = seed >>> 0;
+  return function texNextRandom() {
+    s = (s + 0x6d2b79f5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Canvas / texture utilities                                          */
+/* ------------------------------------------------------------------ */
+
+/** Create an offscreen canvas (never attached to the DOM). */
+function texMakeCanvas(size) {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  return canvas;
+}
+
+/** Enforce power-of-two texture sizes (ARCHITECTURE.md §3.1: 512 default, 1024 allowed). */
+function texValidateSize(size) {
+  if (!Number.isInteger(size) || size < 64 || size > 2048 || (size & (size - 1)) !== 0) {
+    throw new RangeError(`Texture size must be a power of two (64-2048), got ${size}`);
+  }
+  return size;
+}
+
+/**
+ * Wrap a canvas into a configured THREE.CanvasTexture. Single enforcement point for
+ * the color-space rule, anisotropy, and needsUpdate (skill §1).
+ */
+function texFinishTexture(canvas, colorSpace) {
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = colorSpace;
+  texture.anisotropy = 4;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+/* ------------------------------------------------------------------ */
+/* Color + geometry math helpers                                       */
+/* ------------------------------------------------------------------ */
+
+/** Parse '#rrggbb' into { r, g, b } (0-255). */
+function texHexToRgb(hex) {
+  const h = hex.replace('#', '');
+  return {
+    r: parseInt(h.slice(0, 2), 16),
+    g: parseInt(h.slice(2, 4), 16),
+    b: parseInt(h.slice(4, 6), 16),
+  };
+}
+
+/** Clamp v to [lo, hi]. */
+function texClamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+/** Point on a quadratic Bezier at parameter t. */
+function texQuadPoint(p0, p1, p2, t) {
+  const it = 1 - t;
+  return {
+    x: it * it * p0.x + 2 * it * t * p1.x + t * t * p2.x,
+    y: it * it * p0.y + 2 * it * t * p1.y + t * t * p2.y,
+  };
+}
+
+/**
+ * Stroke a (possibly straight, when p1 is the midpoint) quadratic path with a
+ * width tapering from w0 to w1. Caller configures strokeStyle / globalAlpha /
+ * globalCompositeOperation first.
+ */
+function texStrokeTapered(ctx, p0, p1, p2, w0, w1, samples = 22) {
+  ctx.lineCap = 'round';
+  let prevX = p0.x;
+  let prevY = p0.y;
+  for (let i = 1; i <= samples; i++) {
+    const t = i / samples;
+    const pt = texQuadPoint(p0, p1, p2, t);
+    ctx.lineWidth = Math.max(0.35, w0 + (w1 - w0) * t);
+    ctx.beginPath();
+    ctx.moveTo(prevX, prevY);
+    ctx.lineTo(pt.x, pt.y);
+    ctx.stroke();
+    prevX = pt.x;
+    prevY = pt.y;
+  }
+}
+
+/** Stroke a list of tapered veins with a shared style and alpha. */
+function texStrokeVeins(ctx, veins, style, alpha) {
+  ctx.save();
+  ctx.strokeStyle = style;
+  ctx.globalAlpha = alpha;
+  for (let i = 0; i < veins.length; i++) {
+    const v = veins[i];
+    texStrokeTapered(ctx, v.p0, v.p1, v.p2, v.w0, v.w1);
+  }
+  ctx.restore();
+}
+
+/** Cast a ray from `origin` at `angle` (radians from straight-up) to the canvas edge. */
+function texRayToEdge(origin, angle, size) {
+  const dx = Math.sin(angle);
+  const dy = -Math.cos(angle);
+  let t = Infinity;
+  if (dx > 1e-6) t = Math.min(t, (size - origin.x) / dx);
+  else if (dx < -1e-6) t = Math.min(t, (0 - origin.x) / dx);
+  if (dy < -1e-6) t = Math.min(t, (0 - origin.y) / dy);
+  else if (dy > 1e-6) t = Math.min(t, (size - origin.y) / dy);
+  return { x: origin.x + dx * t, y: origin.y + dy * t };
+}
+
+/* ------------------------------------------------------------------ */
+/* Palettes                                                            */
+/* ------------------------------------------------------------------ */
+
+/** Default petal palette (crimson) — matches THEMES.crimson in ARCHITECTURE.md §3.2. */
+const texDefaultPetalPalette = {
+  base: '#3d050d',
+  mid: '#a4132a',
+  tip: '#e8556a',
+  vein: '#2a0308',
+};
+
+/** Internal leaf palette (sepals reuse these maps, tinted by material color). */
+const texLeafPalette = {
+  base: '#1f4e20',
+  mid: '#2e6d2b',
+  tip: '#529038',
+  midrib: '#8aa855',
+  vein: '#1a4218',
+};
+
+/* ------------------------------------------------------------------ */
+/* Vein layouts (deterministic, seed-driven)                           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Petal veins: fan radiating from UV bottom-center (0.5, 0.0) — the canvas bottom
+ * center, because CanvasTexture flipY maps canvas row `size-1` to v = 0 — toward the
+ * top and side edges. Each primary vein is a gently curved quadratic with subtle
+ * deterministic branching near mid-span.
+ */
+function texPetalVeinLayout(size, seed) {
+  const rng = texRng(seed);
+  const origin = { x: size * 0.5, y: size * 0.985 };
+  const veins = [];
+  const count = 24;
+  const spread = 2.3; // total fan angle (~132°) around straight-up
+  for (let i = 0; i < count; i++) {
+    const t = i / (count - 1);
+    const angle = (t - 0.5) * spread + (rng() - 0.5) * 0.05;
+    const edge = texRayToEdge(origin, angle, size);
+    const end = {
+      x: origin.x + (edge.x - origin.x) * 0.94,
+      y: origin.y + (edge.y - origin.y) * 0.94,
+    };
+    const dx = end.x - origin.x;
+    const dy = end.y - origin.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const bend = (rng() - 0.5) * 0.18 * len;
+    const ctrl = {
+      x: (origin.x + end.x) * 0.5 + (-dy / len) * bend,
+      y: (origin.y + end.y) * 0.5 + (dx / len) * bend,
+    };
+    veins.push({ p0: origin, p1: ctrl, p2: end, w0: size * 0.0075, w1: size * 0.0012 });
+
+    // Subtle branching near mid-span (deterministic via seeded rng).
+    if (rng() < 0.6) {
+      const bt = 0.4 + rng() * 0.3;
+      const bp = texQuadPoint(origin, ctrl, end, bt);
+      const tx = 2 * (1 - bt) * (ctrl.x - origin.x) + 2 * bt * (end.x - ctrl.x);
+      const ty = 2 * (1 - bt) * (ctrl.y - origin.y) + 2 * bt * (end.y - ctrl.y);
+      const tl = Math.hypot(tx, ty) || 1;
+      const side = rng() < 0.5 ? 1 : -1;
+      const rot = side * (0.32 + rng() * 0.3);
+      const cos = Math.cos(rot);
+      const sin = Math.sin(rot);
+      const ndx = (tx / tl) * cos - (ty / tl) * sin;
+      const ndy = (tx / tl) * sin + (ty / tl) * cos;
+      const blen = len * (0.2 + rng() * 0.2);
+      const bEnd = {
+        x: texClamp(bp.x + ndx * blen, size * 0.02, size * 0.98),
+        y: texClamp(bp.y + ndy * blen, size * 0.02, size * 0.98),
+      };
+      const bCtrl = {
+        x: (bp.x + bEnd.x) * 0.5 + (rng() - 0.5) * blen * 0.2,
+        y: (bp.y + bEnd.y) * 0.5 + (rng() - 0.5) * blen * 0.2,
+      };
+      veins.push({ p0: bp, p1: bCtrl, p2: bEnd, w0: size * 0.004, w1: size * 0.0008 });
+    }
+  }
+  return veins;
+}
+
+/**
+ * Leaf laterals: asymmetric curved veins branching upward at ~35–45° above
+ * horizontal from the central midrib (u = 0.5). Left side is slightly shorter,
+ * giving natural asymmetry; all jitter is seed-deterministic.
+ */
+function texLeafVeinLayout(size, seed) {
+  const rng = texRng((seed ^ 0x51ed270b) >>> 0);
+  const laterals = [];
+  const pairs = 11;
+  for (let i = 0; i < pairs; i++) {
+    const vTex = 0.08 + (i / (pairs - 1)) * 0.8;
+    const y0 = size * (1 - vTex);
+    for (const side of [-1, 1]) {
+      const deg = 35 + rng() * 10; // 35–45° above horizontal
+      const rad = (deg * Math.PI) / 180;
+      const dirX = side * Math.cos(rad);
+      const dirY = -Math.sin(rad);
+      const span = 0.16 + 0.26 * Math.sin(Math.PI * texClamp(vTex * 0.85 + 0.1, 0, 1));
+      const len = size * (span + (rng() - 0.5) * 0.04) * (side === -1 ? 0.88 : 1.0);
+      const end = {
+        x: texClamp(size * 0.5 + dirX * len, size * 0.02, size * 0.98),
+        y: texClamp(y0 + dirY * len, size * 0.02, size * 0.98),
+      };
+      const perpX = -dirY;
+      const perpY = dirX;
+      const bend = (0.05 + rng() * 0.07) * len * side;
+      const ctrl = {
+        x: (size * 0.5 + end.x) * 0.5 + perpX * bend,
+        y: (y0 + end.y) * 0.5 + perpY * bend,
+      };
+      laterals.push({
+        p0: { x: size * 0.5, y: y0 },
+        p1: ctrl,
+        p2: end,
+        w0: size * 0.0045,
+        w1: size * 0.0008,
+      });
+    }
+  }
+  return laterals;
+}
+
+/* ------------------------------------------------------------------ */
+/* Per-pixel map generators (ImageData)                                */
+/* ------------------------------------------------------------------ */
+
+/** Petal albedo base: base→mid→tip vertical gradient + FBM mottling + base deepening. */
+function texPetalAlbedoPixels(ctx, size, seed, palette) {
+  const base = texHexToRgb(palette.base);
+  const mid = texHexToRgb(palette.mid);
+  const tip = texHexToRgb(palette.tip);
+  const image = ctx.createImageData(size, size);
+  const data = image.data;
+  for (let y = 0; y < size; y++) {
+    const vTex = 1 - y / size; // canvas row y → texture v (flipY)
+    let r;
+    let g;
+    let b;
+    if (vTex < 0.5) {
+      const t = vTex * 2;
+      r = base.r + (mid.r - base.r) * t;
+      g = base.g + (mid.g - base.g) * t;
+      b = base.b + (mid.b - base.b) * t;
+    } else {
+      const t = (vTex - 0.5) * 2;
+      r = mid.r + (tip.r - mid.r) * t;
+      g = mid.g + (tip.g - mid.g) * t;
+      b = mid.b + (tip.b - mid.b) * t;
+    }
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const mottle = texFbm(u * 6, vTex * 6, seed, 4) - 0.5;
+      const shade = 1 + mottle * 0.1;
+      // Subtle deepening toward the petal base (UV bottom-center) for depth.
+      const dBase = Math.hypot(u - 0.5, vTex);
+      const baseFade = texClamp(1 - Math.max(0, 0.35 - dBase) * 1.2, 0.85, 1);
+      const i = (y * size + x) * 4;
+      data[i] = texClamp(r * shade * baseFade, 0, 255);
+      data[i + 1] = texClamp(g * shade * baseFade, 0, 255);
+      data[i + 2] = texClamp(b * shade * baseFade, 0, 255);
+      data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+}
+
+/** Petal bump base: broad mottling + fine cellular micro-grain + cell ridges. */
+function texPetalBumpPixels(ctx, size, seed) {
+  const image = ctx.createImageData(size, size);
+  const data = image.data;
+  for (let y = 0; y < size; y++) {
+    const vTex = 1 - y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const mottle = texFbm(u * 5, vTex * 5, seed, 4) - 0.5;
+      const grain = texFbm(u * 26, vTex * 26, seed + 11, 4) - 0.5;
+      const cellNoise = texValueNoise2(u * 110, vTex * 110, seed + 29);
+      const cells = 1 - Math.abs(2 * cellNoise - 1); // cellular micro-grain ridges
+      const value = 118 + mottle * 30 + grain * 34 + (cells - 0.5) * 16;
+      const g = texClamp(Math.round(value), 70, 190);
+      const i = (y * size + x) * 4;
+      data[i] = g;
+      data[i + 1] = g;
+      data[i + 2] = g;
+      data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+}
+
+/** Petal roughness base: velvety variation kept mostly within 0.45–0.78. */
+function texPetalRoughnessPixels(ctx, size, seed) {
+  const image = ctx.createImageData(size, size);
+  const data = image.data;
+  for (let y = 0; y < size; y++) {
+    const vTex = 1 - y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const broad = texFbm(u * 6, vTex * 6, seed + 5, 4) - 0.5;
+      const fine = texFbm(u * 30, vTex * 30, seed + 17, 4) - 0.5;
+      const rough = texClamp(0.615 + broad * 0.3 + fine * 0.08, 0.45, 0.78);
+      const g = Math.round(rough * 255);
+      const i = (y * size + x) * 4;
+      data[i] = g;
+      data[i + 1] = g;
+      data[i + 2] = g;
+      data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+}
+
+/** Leaf albedo base: deep green base→tip gradient with FBM mottling. */
+function texLeafAlbedoPixels(ctx, size, seed) {
+  const base = texHexToRgb(texLeafPalette.base);
+  const mid = texHexToRgb(texLeafPalette.mid);
+  const tip = texHexToRgb(texLeafPalette.tip);
+  const image = ctx.createImageData(size, size);
+  const data = image.data;
+  for (let y = 0; y < size; y++) {
+    const vTex = 1 - y / size;
+    let r;
+    let g;
+    let b;
+    if (vTex < 0.5) {
+      const t = vTex * 2;
+      r = base.r + (mid.r - base.r) * t;
+      g = base.g + (mid.g - base.g) * t;
+      b = base.b + (mid.b - base.b) * t;
+    } else {
+      const t = (vTex - 0.5) * 2;
+      r = mid.r + (tip.r - mid.r) * t;
+      g = mid.g + (tip.g - mid.g) * t;
+      b = mid.b + (tip.b - mid.b) * t;
+    }
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const mottle = texFbm(u * 7, vTex * 7, seed, 4) - 0.5;
+      const shade = 1 + mottle * 0.12;
+      const i = (y * size + x) * 4;
+      data[i] = texClamp(r * shade, 0, 255);
+      data[i + 1] = texClamp(g * shade, 0, 255);
+      data[i + 2] = texClamp(b * shade, 0, 255);
+      data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+}
+
+/** Leaf bump base: mid-frequency grain + fine cellular ridges. */
+function texLeafBumpPixels(ctx, size, seed) {
+  const image = ctx.createImageData(size, size);
+  const data = image.data;
+  for (let y = 0; y < size; y++) {
+    const vTex = 1 - y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const grain = texFbm(u * 8, vTex * 8, seed + 2, 4) - 0.5;
+      const cellNoise = texValueNoise2(u * 96, vTex * 96, seed + 23);
+      const cells = 1 - Math.abs(2 * cellNoise - 1);
+      const value = 120 + grain * 26 + (cells - 0.5) * 12;
+      const g = texClamp(Math.round(value), 75, 185);
+      const i = (y * size + x) * 4;
+      data[i] = g;
+      data[i + 1] = g;
+      data[i + 2] = g;
+      data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+}
+
+/** Leaf roughness base: waxy variation in the 0.40–0.62 band. */
+function texLeafRoughnessPixels(ctx, size, seed) {
+  const image = ctx.createImageData(size, size);
+  const data = image.data;
+  for (let y = 0; y < size; y++) {
+    const vTex = 1 - y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const broad = texFbm(u * 7, vTex * 7, seed + 9, 4) - 0.5;
+      const fine = texFbm(u * 34, vTex * 34, seed + 31, 4) - 0.5;
+      const rough = texClamp(0.5 + broad * 0.2 + fine * 0.06, 0.4, 0.62);
+      const g = Math.round(rough * 255);
+      const i = (y * size + x) * 4;
+      data[i] = g;
+      data[i + 1] = g;
+      data[i + 2] = g;
+      data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+}
+
+/** Stem bump base: anisotropic FBM → fine vertical fibrous striations + mottling. */
+function texStemBumpPixels(ctx, size, seed) {
+  const image = ctx.createImageData(size, size);
+  const data = image.data;
+  for (let y = 0; y < size; y++) {
+    const vTex = 1 - y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      // High frequency across u, low frequency along v → vertical fibers.
+      const striation = texFbm(u * 72, vTex * 3.2, seed + 3, 4) - 0.5;
+      const fiber = texValueNoise2(u * 190, vTex * 5, seed + 21);
+      const fiberRidge = 1 - Math.abs(2 * fiber - 1);
+      const mottle = texFbm(u * 4.5, vTex * 4.5, seed, 4) - 0.5;
+      const value = 128 + striation * 64 + (fiberRidge - 0.5) * 22 + mottle * 30;
+      const g = texClamp(Math.round(value), 60, 200);
+      const i = (y * size + x) * 4;
+      data[i] = g;
+      data[i + 1] = g;
+      data[i + 2] = g;
+      data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+}
+
+/** Stem roughness base: matte band around 0.7–0.98 (material roughness 0.78 multiplies it). */
+function texStemRoughnessPixels(ctx, size, seed) {
+  const image = ctx.createImageData(size, size);
+  const data = image.data;
+  for (let y = 0; y < size; y++) {
+    const vTex = 1 - y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const striation = texFbm(u * 72, vTex * 3.2, seed + 3, 4) - 0.5;
+      const mottle = texFbm(u * 4.5, vTex * 4.5, seed, 4) - 0.5;
+      const rough = texClamp(0.9 - striation * 0.16 + mottle * 0.08, 0.7, 0.98);
+      const g = Math.round(rough * 255);
+      const i = (y * size + x) * 4;
+      data[i] = g;
+      data[i + 1] = g;
+      data[i + 2] = g;
+      data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+}
+
+/* ------------------------------------------------------------------ */
+/* Public map factories                                                */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Petal PBR maps. `palette` is a theme-tinted { base, mid, tip, vein } object of
+ * CSS hex strings (see THEMES in ARCHITECTURE.md §3.2); defaults to crimson.
+ * Veins radiate from UV bottom-center (0.5, 0.0) toward top/side edges.
+ * Returns both contract key sets: { albedo, bump, roughness } (ARCHITECTURE §3.1)
+ * and { map, bumpMap, roughnessMap } (task text) referencing the same textures.
+ */
+function createPetalMaps({ seed = 1337, size = 512, palette } = {}) {
+  const s = texValidateSize(size);
+  const pal = { ...texDefaultPetalPalette, ...(palette || {}) };
+  const veins = texPetalVeinLayout(s, seed);
+
+  // ---- albedo (SRGBColorSpace): base→tip gradient + tinted branching veins ----
+  const albedoCanvas = texMakeCanvas(s);
+  const albedoCtx = albedoCanvas.getContext('2d');
+  texPetalAlbedoPixels(albedoCtx, s, seed, pal);
+  texStrokeVeins(albedoCtx, veins, pal.vein, 0.32);
+  const albedo = texFinishTexture(albedoCanvas, THREE.SRGBColorSpace);
+
+  // ---- bump (linear): vein relief + fine cellular micro-grain ----
+  const bumpCanvas = texMakeCanvas(s);
+  const bumpCtx = bumpCanvas.getContext('2d');
+  texPetalBumpPixels(bumpCtx, s, seed);
+  bumpCtx.save();
+  bumpCtx.globalCompositeOperation = 'lighter';
+  texStrokeVeins(bumpCtx, veins, 'rgb(255, 255, 255)', 0.2);
+  bumpCtx.restore();
+  const bump = texFinishTexture(bumpCanvas, THREE.NoColorSpace);
+
+  // ---- roughness (linear): velvety variation, mostly 0.45–0.78 ----
+  const roughCanvas = texMakeCanvas(s);
+  const roughCtx = roughCanvas.getContext('2d');
+  texPetalRoughnessPixels(roughCtx, s, seed);
+  texStrokeVeins(roughCtx, veins, 'rgb(199, 199, 199)', 0.28);
+  const roughness = texFinishTexture(roughCanvas, THREE.NoColorSpace);
+
+  return {
+    albedo,
+    bump,
+    roughness,
+    map: albedo,
+    bumpMap: bump,
+    roughnessMap: roughness,
+  };
+}
+
+/**
+ * Leaf PBR maps (sepals reuse these, tinted via material color). Central vertical
+ * midrib at u = 0.5 plus asymmetric curved lateral veins branching upward at
+ * ~35–45°. Returns { albedo, bump, roughness } and { map, bumpMap, roughnessMap }.
+ */
+function createLeafMaps({ seed = 4242, size = 512 } = {}) {
+  const s = texValidateSize(size);
+  const laterals = texLeafVeinLayout(s, seed);
+
+  // ---- albedo (SRGBColorSpace): green gradient + laterals + midrib ----
+  const albedoCanvas = texMakeCanvas(s);
+  const albedoCtx = albedoCanvas.getContext('2d');
+  texLeafAlbedoPixels(albedoCtx, s, seed);
+  texStrokeVeins(albedoCtx, laterals, texLeafPalette.vein, 0.3);
+  albedoCtx.save();
+  albedoCtx.strokeStyle = texLeafPalette.midrib;
+  albedoCtx.globalAlpha = 0.9;
+  const midBase = { x: s * 0.5, y: s * 0.995 };
+  const midMid = { x: s * 0.5, y: s * 0.5 };
+  const midTip = { x: s * 0.5, y: s * 0.015 };
+  texStrokeTapered(albedoCtx, midBase, midMid, midTip, s * 0.02, s * 0.005);
+  albedoCtx.restore();
+  const albedo = texFinishTexture(albedoCanvas, THREE.SRGBColorSpace);
+
+  // ---- bump (linear): raised midrib + raised laterals + flanking grooves ----
+  const bumpCanvas = texMakeCanvas(s);
+  const bumpCtx = bumpCanvas.getContext('2d');
+  texLeafBumpPixels(bumpCtx, s, seed);
+  bumpCtx.save();
+  bumpCtx.globalCompositeOperation = 'lighter';
+  texStrokeVeins(bumpCtx, laterals, 'rgb(255, 255, 255)', 0.16);
+  bumpCtx.strokeStyle = 'rgb(255, 255, 255)';
+  bumpCtx.globalAlpha = 0.3;
+  texStrokeTapered(bumpCtx, midBase, midMid, midTip, s * 0.02, s * 0.006);
+  bumpCtx.restore();
+  bumpCtx.save();
+  bumpCtx.strokeStyle = 'rgb(20, 20, 20)';
+  bumpCtx.globalAlpha = 0.3;
+  for (const side of [-1, 1]) {
+    const gBase = { x: s * 0.5 + side * s * 0.017, y: s * 0.99 };
+    const gMid = { x: s * 0.5 + side * s * 0.012, y: s * 0.5 };
+    const gTip = { x: s * 0.5 + side * s * 0.004, y: s * 0.02 };
+    texStrokeTapered(bumpCtx, gBase, gMid, gTip, s * 0.007, s * 0.002);
+  }
+  bumpCtx.restore();
+  const bump = texFinishTexture(bumpCanvas, THREE.NoColorSpace);
+
+  // ---- roughness (linear): waxy 0.40–0.62, midrib slightly smoother ----
+  const roughCanvas = texMakeCanvas(s);
+  const roughCtx = roughCanvas.getContext('2d');
+  texLeafRoughnessPixels(roughCtx, s, seed);
+  roughCtx.save();
+  roughCtx.strokeStyle = 'rgb(110, 110, 110)';
+  roughCtx.globalAlpha = 0.25;
+  texStrokeTapered(roughCtx, midBase, midMid, midTip, s * 0.018, s * 0.005);
+  roughCtx.restore();
+  const roughness = texFinishTexture(roughCanvas, THREE.NoColorSpace);
+
+  return {
+    albedo,
+    bump,
+    roughness,
+    map: albedo,
+    bumpMap: bump,
+    roughnessMap: roughness,
+  };
+}
+
+/**
+ * Stem maps: fine vertical fibrous striations + low-frequency organic mottling.
+ * Returns { bump, roughness } (ARCHITECTURE §3.1) with bumpMap alias (task text).
+ */
+function createStemMaps({ seed = 777, size = 512 } = {}) {
+  const s = texValidateSize(size);
+
+  // ---- bump (linear): vertical fibers ----
+  const bumpCanvas = texMakeCanvas(s);
+  const bumpCtx = bumpCanvas.getContext('2d');
+  texStemBumpPixels(bumpCtx, s, seed);
+  const bump = texFinishTexture(bumpCanvas, THREE.NoColorSpace);
+
+  // ---- roughness (linear): matte ----
+  const roughCanvas = texMakeCanvas(s);
+  const roughCtx = roughCanvas.getContext('2d');
+  texStemRoughnessPixels(roughCtx, s, seed);
+  const roughness = texFinishTexture(roughCanvas, THREE.NoColorSpace);
+
+  return { bump, roughness, bumpMap: bump };
+}
+
+/* ------------------------------------------------------------------ */
+/* Task-text aliases (forward to the canonical architecture factories) */
+/* ------------------------------------------------------------------ */
+
+/** Alias of createPetalMaps (Phase 4 task-text name). */
+function generatePetalTextures(options = {}) {
+  return createPetalMaps(options);
+}
+
+/** Alias of createLeafMaps (Phase 4 task-text name). */
+function generateLeafTextures(options = {}) {
+  return createLeafMaps(options);
+}
+
+/** Alias of createStemMaps (Phase 4 task-text name). */
+function generateStemTexture(options = {}) {
+  return createStemMaps(options);
+}
+
+// ===== src/materials.js =====
+/**
+ * materials.js — physical PBR botanical materials + theme controller (Phase 5).
+ *
+ * Conforms to Skills/procedural-botanical-pbr §2 and ARCHITECTURE.md §3.2:
+ *
+ *  - THEMES: the four floral palettes (crimson / peach / ivory / violet) with
+ *    base / mid / tip / sheen / attenuation / vein hex strings.
+ *  - createPetalMaterial(themeName): MeshPhysicalMaterial engineered for realistic
+ *    subsurface scattering (transmission 0.25, thickness 0.85, ior 1.42,
+ *    attenuationDistance 0.6) plus velvety sheen (sheen 1.0, sheenRoughness 0.45,
+ *    roughness 0.55, metalness 0.0) and subtle vein bump (bumpScale 0.02).
+ *    *** NEVER transparent: true while transmission > 0 (breaks transmission and
+ *    causes depth-sorting artifacts) — §6 hard prohibition. ***
+ *  - createLeafMaterial(): deep botanical green waxy MeshPhysicalMaterial
+ *    (clearcoat 0.35, clearcoatRoughness 0.35, sheen 0.25, roughness 0.5,
+ *    DoubleSide) using the leaf bump/roughness maps from textures.js.
+ *  - createStemMaterial(): matte fibrous botanical green MeshStandardMaterial
+ *    (roughness 0.78) using the stem bump map.
+ *  - createPollenMaterial(): powdery golden-ochre MeshStandardMaterial
+ *    (#d9a441, roughness 0.92, metalness 0.0) for stamen anthers.
+ *  - createDewdropMaterial(): crystal-clear high-refraction water
+ *    MeshPhysicalMaterial (ior 1.333, transmission 0.96, roughness 0.02,
+ *    thickness 0.25, clearcoat 1.0, transparent: false).
+ *  - createBotanicalMaterials({ theme, seed }): the full §3.2 bundle
+ *    { petal, leaf, stem, sepal, filament, anther, pistil, dew }.
+ *  - applyTheme(materials, themeName): in-place theme mutation (regenerates the
+ *    petal albedo canvas, disposes the old map, retints sheen/attenuation);
+ *    throws RangeError for unknown theme names.
+ *
+ * All private top-level helpers are `mat*`-prefixed (ARCHITECTURE.md §1.4) so the
+ * Phase 9 bundler can concatenate module bodies without identifier collisions.
+ * Only `export const` / `export function` declaration forms are used (no standalone
+ * export blocks), and there are no top-level side effects.
+ */
+
+
+
+/* ------------------------------------------------------------------ */
+/* Theme palette (ARCHITECTURE.md §3.2 — exact hex values)            */
+/* ------------------------------------------------------------------ */
+const THEMES = {
+  crimson: { base: '#3d050d', mid: '#a4132a', tip: '#e8556a',
+             sheen: '#ff8896', attenuation: '#b81e38', vein: '#2a0308' },
+  peach:   { base: '#7e3a26', mid: '#d97e54', tip: '#ffd2b0',
+             sheen: '#ffe3c8', attenuation: '#e8895f', vein: '#5c2a1a' },
+  ivory:   { base: '#a89878', mid: '#e8dcc4', tip: '#fff8ec',
+             sheen: '#fff3e0', attenuation: '#f0e6d2', vein: '#8a7a5c' },
+  violet:  { base: '#241040', mid: '#6a3fb4', tip: '#b48cf2',
+             sheen: '#c9a7ff', attenuation: '#6a3fd4', vein: '#160a2a' }
+};
+
+/* ------------------------------------------------------------------ */
+/* Private helpers (mat*-prefixed per ARCHITECTURE.md §1.4)           */
+/* ------------------------------------------------------------------ */
+
+/** Default seed for the petal map set (matches textures.js createPetalMaps default). */
+const matDefaultPetalSeed = 1337;
+
+/** Validate a theme name against THEMES; throws RangeError otherwise. */
+function matValidateTheme(themeName) {
+  if (!Object.prototype.hasOwnProperty.call(THEMES, themeName)) {
+    throw new RangeError(`Unknown theme "${themeName}"`);
+  }
+  return THEMES[themeName];
+}
+
+/**
+ * Build the SSS petal MeshPhysicalMaterial from an already-generated petal map set.
+ * Skill §2 values: DoubleSide, sheen 1.0, sheenRoughness 0.45, roughness 0.55,
+ * metalness 0.0, transmission 0.25, thickness 0.85, ior 1.42,
+ * attenuationDistance 0.6, bumpScale 0.02 (within the 0.015–0.025 band).
+ * transparent stays false — transmission requires it (skill §2, §6 prohibition).
+ */
+function matPetalMaterial(theme, maps, seed) {
+  const material = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    map: maps.albedo,
+    bumpMap: maps.bump,
+    bumpScale: 0.02,
+    roughnessMap: maps.roughness,
+    roughness: 0.55,
+    metalness: 0.0,
+    side: THREE.DoubleSide,
+    sheen: 1.0,
+    sheenRoughness: 0.45,
+    sheenColor: new THREE.Color(theme.sheen),
+    transmission: 0.25,
+    thickness: 0.85,
+    ior: 1.42,
+    attenuationColor: new THREE.Color(theme.attenuation),
+    attenuationDistance: 0.6,
+    vertexColors: true,
+    transparent: false
+  });
+  material.userData.petalSeed = seed;
+  return material;
+}
+
+/* ------------------------------------------------------------------ */
+/* Task-text individual material factories                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Velvet SSS petal material for one of the four themes:
+ *  - crimson: deep burgundy base → luminous velvet rose tips.
+ *  - peach:   warm coral-amber core → soft sunlit apricot edges.
+ *  - ivory:   creamy pale-gold throat → pure translucent silk white.
+ *  - violet:  royal plum center → soft lavender luminous rims.
+ * Throws RangeError for unknown theme names.
+ */
+function createPetalMaterial(themeName = 'crimson') {
+  const theme = matValidateTheme(themeName);
+  const maps = createPetalMaps({ seed: matDefaultPetalSeed, palette: theme });
+  return matPetalMaterial(theme, maps, matDefaultPetalSeed);
+}
+
+/**
+ * Deep botanical green waxy leaf material: MeshPhysicalMaterial with clearcoat
+ * wax layer, soft sheen, and the leaf bump/roughness maps from textures.js.
+ */
+function createLeafMaterial() {
+  const maps = createLeafMaps();
+  return new THREE.MeshPhysicalMaterial({
+    color: 0x2f6b33,
+    map: maps.albedo,
+    bumpMap: maps.bump,
+    bumpScale: 0.018,
+    roughnessMap: maps.roughness,
+    roughness: 0.5,
+    metalness: 0.0,
+    clearcoat: 0.35,
+    clearcoatRoughness: 0.35,
+    sheen: 0.25,
+    sheenColor: new THREE.Color('#7fae5c'),
+    side: THREE.DoubleSide,
+    transparent: false
+  });
+}
+
+/**
+ * Matte fibrous botanical green stem material: MeshStandardMaterial with the
+ * stem bump map (fine vertical striations) and matte roughness map.
+ */
+function createStemMaterial() {
+  const maps = createStemMaps();
+  return new THREE.MeshStandardMaterial({
+    color: 0x2c5a30,
+    bumpMap: maps.bump,
+    bumpScale: 0.03,
+    roughnessMap: maps.roughness,
+    roughness: 0.78,
+    metalness: 0.0,
+    transparent: false
+  });
+}
+
+/**
+ * Powdery golden-ochre pollen/anther material: MeshStandardMaterial,
+ * roughness 0.92, metalness 0.0 (skill §2).
+ */
+function createPollenMaterial() {
+  return new THREE.MeshStandardMaterial({
+    color: new THREE.Color('#d9a441'),
+    roughness: 0.92,
+    metalness: 0.0,
+    transparent: false
+  });
+}
+
+/**
+ * Crystal-clear high-refraction water dewdrop material: MeshPhysicalMaterial,
+ * ior 1.333, transmission 0.96, roughness 0.02, thickness 0.25, clearcoat 1.0.
+ * transparent MUST stay false while transmission > 0 (skill §2, §6 prohibition).
+ */
+function createDewdropMaterial() {
+  return new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    transmission: 0.96,
+    ior: 1.333,
+    roughness: 0.02,
+    thickness: 0.25,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.05,
+    metalness: 0.0,
+    transparent: false
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Architecture bundle factory + in-place theme controller (§3.2)     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Create the full botanical material bundle consumed by Phases 7–8:
+ * { petal, leaf, stem, sepal, filament, anther, pistil, dew }.
+ * Sepals reuse the leaf map set tinted via material color (§3.1).
+ */
+function createBotanicalMaterials({ theme = 'crimson', seed = 1337 } = {}) {
+  const themePalette = matValidateTheme(theme);
+
+  // Petal: SSS velvet with theme-tinted procedural albedo.
+  const petalMaps = createPetalMaps({ seed, palette: themePalette });
+  const petal = matPetalMaterial(themePalette, petalMaps, seed);
+
+  // Leaf + sepal: one shared leaf map set (sepal = greener, rougher variant).
+  const leafMaps = createLeafMaps();
+  const leaf = new THREE.MeshPhysicalMaterial({
+    color: 0x2f6b33,
+    map: leafMaps.albedo,
+    bumpMap: leafMaps.bump,
+    bumpScale: 0.018,
+    roughnessMap: leafMaps.roughness,
+    roughness: 0.5,
+    metalness: 0.0,
+    clearcoat: 0.35,
+    clearcoatRoughness: 0.35,
+    sheen: 0.25,
+    sheenColor: new THREE.Color('#7fae5c'),
+    side: THREE.DoubleSide,
+    transparent: false
+  });
+  const sepal = new THREE.MeshPhysicalMaterial({
+    color: 0x2a5c2e,
+    map: leafMaps.albedo,
+    bumpMap: leafMaps.bump,
+    bumpScale: 0.015,
+    roughnessMap: leafMaps.roughness,
+    roughness: 0.55,
+    metalness: 0.0,
+    clearcoat: 0.25,
+    clearcoatRoughness: 0.4,
+    side: THREE.DoubleSide,
+    transparent: false
+  });
+
+  // Stem: matte fibrous green.
+  const stemMaps = createStemMaps();
+  const stem = new THREE.MeshStandardMaterial({
+    color: 0x2c5a30,
+    bumpMap: stemMaps.bump,
+    bumpScale: 0.03,
+    roughnessMap: stemMaps.roughness,
+    roughness: 0.78,
+    metalness: 0.0,
+    transparent: false
+  });
+
+  // Filament: pale green-yellow.
+  const filament = new THREE.MeshStandardMaterial({
+    color: new THREE.Color('#c9d69b'),
+    roughness: 0.7,
+    metalness: 0.0,
+    transparent: false
+  });
+
+  // Anther: powdery warm ochre/gold (pollen material).
+  const anther = createPollenMaterial();
+
+  // Pistil: pale green stigma with a light clearcoat.
+  const pistil = new THREE.MeshPhysicalMaterial({
+    color: new THREE.Color('#d7e4c0'),
+    roughness: 0.45,
+    metalness: 0.0,
+    clearcoat: 0.2,
+    clearcoatRoughness: 0.3,
+    transparent: false
+  });
+
+  // Dew: crystal-clear water.
+  const dew = createDewdropMaterial();
+
+  return { petal, leaf, stem, sepal, filament, anther, pistil, dew };
+}
+
+/**
+ * Mutate the petal material IN PLACE for a new theme (no geometry regeneration):
+ * regenerate the petal albedo canvas via createPetalMaps({ palette }), swap
+ * materials.petal.map (disposing the old map), and retint sheenColor /
+ * attenuationColor. Throws RangeError(`Unknown theme "${themeName}"`) for
+ * names not in THEMES. Returns the (mutated) materials bundle.
+ */
+function applyTheme(materials, themeName) {
+  const theme = matValidateTheme(themeName);
+  const petal = materials.petal;
+  const seed = (petal.userData && petal.userData.petalSeed != null)
+    ? petal.userData.petalSeed
+    : matDefaultPetalSeed;
+
+  const fresh = createPetalMaps({ seed, palette: theme });
+  const oldMap = petal.map;
+  petal.map = fresh.albedo;
+  if (oldMap && oldMap !== fresh.albedo && typeof oldMap.dispose === 'function') {
+    oldMap.dispose();
+  }
+
+  petal.sheenColor.set(theme.sheen);
+  petal.attenuationColor.set(theme.attenuation);
+  petal.needsUpdate = true;
+  return materials;
+}
+
+// ===== src/flowerParts.js =====
+/**
+ * src/flowerParts.js — Parametric botanical BufferGeometries (Phase 6).
+ *
+ * Pure geometry factories for every flower component, built per the locked
+ * ARCHITECTURE.md §3.3 contract and the `parametric-flower-modeling` skill:
+ *
+ *   - createPetalGeometry   — 32x40 parametric petal, pivot strictly at the base
+ *                             claw (0,0,0), cupping / recurve / seeded ruffle.
+ *   - createLeafGeometry    — arched V-folded blade with midrib crease + serration.
+ *   - createSepalGeometry   — narrow pointed calyx blade, gently recurved (-Z).
+ *   - createStemGeometry    — CatmullRomCurve3 S-curve + tapered TubeGeometry.
+ *   - createFilamentGeometry / createAntherGeometry / createStamenGeometry
+ *   - createPistilGeometry  — receptacle + curved style + stigma.
+ *   - createDewdropGeometry — unit sphere for InstancedMesh scaling.
+ *
+ * Conventions (ARCHITECTURE §3.3 / §6):
+ *   - Parametric grids use normalized u ∈ [-1, 1], v ∈ [0, 1]; UVs are
+ *     [u * 0.5 + 0.5, v]; computeVertexNormals() runs AFTER all displacements.
+ *   - Petal/leaf/sepal surfaces populate position, uv, color (base ≈ 0.72 gray
+ *     → tip = 1.0 white) and index.
+ *   - No scene side effects, no Math.random(), no deprecated Three.js APIs.
+ *   - Private helpers are `part*`-prefixed (§1.4 bundler collision rule).
+ */
+
+
+
+/* ------------------------------------------------------------------ */
+/* Private helpers (part* prefix — never collide after bundling)      */
+/* ------------------------------------------------------------------ */
+
+/** Deterministic mulberry32-style PRNG stream seeded by `seed`. */
+function partRng(seed) {
+  let a = (seed >>> 0) + 0x6d2b79f5;
+  return function next() {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Deterministic phase offset (radians, 0..2π) derived from an integer seed. */
+function partSeedPhase(seed) {
+  let t = (seed >>> 0) + 0x6d2b79f5;
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return (((t ^ (t >>> 14)) >>> 0) / 4294967296) * Math.PI * 2;
+}
+
+/** Clamped smoothstep (ease-in-out) on t, for soft silhouette transitions. */
+function partSmooth(t) {
+  const c = Math.min(Math.max(t, 0), 1);
+  return c * c * (3 - 2 * c);
+}
+
+/** Guard: segments must be a positive integer. */
+function partValidateSegments(value, name) {
+  if (!Number.isInteger(value) || value < 1) {
+    throw new RangeError(`${name} must be a positive integer, got ${value}`);
+  }
+}
+
+/** Guard: positive finite dimension. */
+function partRequirePositive(value, name) {
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new RangeError(`${name} must be a positive finite number, got ${value}`);
+  }
+}
+
+/**
+ * Shared parametric surface builder.
+ *
+ * Walks a (widthSegments+1) x (heightSegments+1) grid over u ∈ [-1, 1],
+ * v ∈ [0, 1], asks `sample(u, v)` for the displaced vertex { x, y, z }, and
+ * assembles position / uv / color / index attributes plus smooth normals.
+ * The color attribute carries the smooth base→tip gradient weight required by
+ * ARCHITECTURE §3.3: base row ≈ 0.72 gray, tip row = 1.0 white.
+ * computeVertexNormals() is called only AFTER every vertex displacement (§6).
+ */
+function partBuildSurface(widthSegments, heightSegments, sample) {
+  partValidateSegments(widthSegments, 'widthSegments');
+  partValidateSegments(heightSegments, 'heightSegments');
+
+  const cols = widthSegments + 1;
+  const rows = heightSegments + 1;
+  const positions = new Float32Array(cols * rows * 3);
+  const uvs = new Float32Array(cols * rows * 2);
+  const colors = new Float32Array(cols * rows * 3);
+
+  let p = 0;
+  let q = 0;
+  let c = 0;
+  for (let iv = 0; iv < rows; iv++) {
+    const v = iv / heightSegments;
+    for (let iu = 0; iu < cols; iu++) {
+      const u = -1 + (2 * iu) / widthSegments;
+      const s = sample(u, v);
+      positions[p++] = s.x;
+      positions[p++] = s.y;
+      positions[p++] = s.z;
+      uvs[q++] = u * 0.5 + 0.5;
+      uvs[q++] = v;
+      const w = 0.72 + 0.28 * v; // base 0.72 gray → tip 1.0 white
+      colors[c++] = w;
+      colors[c++] = w;
+      colors[c++] = w;
+    }
+  }
+
+  const indices = [];
+  for (let iv = 0; iv < heightSegments; iv++) {
+    for (let iu = 0; iu < widthSegments; iu++) {
+      const a = iv * cols + iu;
+      const b = a + 1;
+      const d = a + cols + 1;
+      const e = a + cols;
+      // CCW winding so the front face (+Z side) gets outward normals.
+      indices.push(a, b, d, a, d, e);
+    }
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+/* ------------------------------------------------------------------ */
+/* Petal                                                              */
+/* ------------------------------------------------------------------ */
+
+/**
+ * High-density parametric petal (default 32 x 40 segments).
+ *
+ * PIVOT (critical, ARCHITECTURE §6): the origin (0, 0, 0) sits exactly on the
+ * narrow base claw (v = 0, u = 0) — the whole base row lies at y = 0, z = 0 on
+ * the X axis, so rotating the mesh around its local X axis opens/closes the
+ * petal without ever detaching it from the receptacle. The blade extends along
+ * +Y with the face normal toward +Z.
+ *
+ * Silhouette: narrow claw at v = 0 expanding through the pinned botanical
+ * width curve Math.sin(Math.pow(v, 0.65) * Math.PI), held as a full rounded
+ * lobe near v = 0.65–0.85, with a gentle heart-shaped dip at the center tip
+ * (v > 0.85).
+ *
+ * 3D shaping (all formulas per the parametric-flower-modeling skill):
+ *   - transverse inward cupping  ∝ (1 - u * u) * Math.sin(v * Math.PI)
+ *   - longitudinal outward recurve ∝ Math.pow(v, 2.2) * curl
+ *   - seeded sinusoidal edge ruffling weighted by Math.pow(v, 1.5)
+ *     (smooth base, rippling outer rim), edge-emphasized by u².
+ *
+ * Parameters: widthSegments, heightSegments, length, width, curl, cupDepth,
+ * ruffle (architecture name) / ruffleAmp (task name — ruffleAmp wins when
+ * given), ruffleFreq, seed. Returns a THREE.BufferGeometry with
+ * position/uv/color/normal/index fully populated.
+ */
+function createPetalGeometry({
+  widthSegments = 32,
+  heightSegments = 40,
+  length = 1.5,
+  width = 0.9,
+  curl = 0.32,
+  cupDepth = 0.16,
+  ruffle = 0.05,
+  ruffleAmp,
+  ruffleFreq = 5,
+  seed = 42,
+} = {}) {
+  partRequirePositive(length, 'length');
+  partRequirePositive(width, 'width');
+
+  const ruffleAmpEff = ruffleAmp === undefined ? ruffle : ruffleAmp;
+  const phase = partSeedPhase(seed);
+  const phase2 = phase * 1.618 + 0.9;
+
+  return partBuildSurface(widthSegments, heightSegments, (u, v) => {
+    // --- silhouette -------------------------------------------------
+    const sinCurve = Math.sin(Math.pow(v, 0.65) * Math.PI); // pinned width curve
+    const lobe = 0.34 * partSmooth((v - 0.55) / 0.2);       // full rounded lobe v 0.65–0.85
+    const claw = 0.055 * (1 - v);                           // narrow base claw strip
+    const envelope = Math.max(sinCurve, lobe) + claw;
+    const halfWidth = 0.5 * width * envelope;
+
+    // gentle heart-shaped dip at the center tip (v > 0.85): center recedes,
+    // outer corners extend slightly → bilobed heart tip.
+    const tipT = partSmooth((v - 0.85) / 0.15);
+    const y = length * v + length * tipT * (0.055 * u * u - 0.085 * (1 - u * u));
+
+    // --- 3D organic shaping -----------------------------------------
+    const cup = -cupDepth * (1 - u * u) * Math.sin(v * Math.PI);
+    const recurve = curl * Math.pow(v, 2.2);
+    const wave =
+      Math.sin(v * ruffleFreq * Math.PI * 2 + phase) +
+      0.5 * Math.sin(v * ruffleFreq * Math.PI * 3.7 + phase2);
+    const ruffleZ = ruffleAmpEff * Math.pow(v, 1.5) * wave * u * u * 0.6;
+
+    return { x: u * halfWidth, y, z: cup + recurve + ruffleZ };
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Leaf                                                               */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Arched, V-folded leaf blade.
+ *
+ * Pivot at the leaf base (v = 0), extends along +Y. Cross-section is a V with
+ * the central midrib as the ridge: transverse displacement ∝ Math.abs(u) *
+ * creaseDepth (edges fold down, midrib stays high). A downward longitudinal
+ * arch bows the whole blade along v, and a subtle high-frequency sinusoidal
+ * serration runs along the margin, weighted toward |u| = 1.
+ *
+ * Returns a THREE.BufferGeometry with position/uv/color/normal/index.
+ */
+function createLeafGeometry({
+  widthSegments = 24,
+  heightSegments = 36,
+  length = 1.3,
+  width = 0.45,
+  creaseDepth = 0.07,
+  serrationAmp = 0.015,
+  serrationFreq = 22,
+  seed = 99,
+} = {}) {
+  partRequirePositive(length, 'length');
+  partRequirePositive(width, 'width');
+
+  const phase = partSeedPhase(seed);
+
+  return partBuildSurface(widthSegments, heightSegments, (u, v) => {
+    // ovate-lanceolate envelope, narrow petiole claw, pointed tip
+    const envelope = Math.sin(Math.pow(v, 0.7) * Math.PI) + 0.05 * (1 - v);
+    const halfWidth = 0.5 * width * envelope;
+
+    const arch = -0.075 * length * Math.sin(Math.PI * v); // downward longitudinal arch
+    const fold = -Math.abs(u) * creaseDepth * (0.3 + 0.7 * Math.sin(Math.PI * v));
+    const serr =
+      serrationAmp * u * u *
+      Math.sin(v * serrationFreq * Math.PI * 2 + phase) *
+      (0.25 + 0.75 * v);
+
+    return { x: u * halfWidth, y: length * v, z: arch + fold + serr };
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Sepal (calyx)                                                      */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Narrow pointed calyx sepal blade, gently recurved.
+ *
+ * Pivot at the base (attaches beneath the outer petals), extends along +Y with
+ * a backward (-Z) recurve proportional to Math.pow(v, 1.9). The blade is a
+ * narrow pointed triangle-like envelope (zero width at the tip), with a subtle
+ * seeded asymmetry and edge curl for organic character.
+ */
+function createSepalGeometry({ length = 0.5, segments = 12, seed = 7 } = {}) {
+  partRequirePositive(length, 'length');
+
+  const rng = partRng(seed);
+  const asym = rng() - 0.5; // subtle seeded asymmetry, deterministic
+
+  return partBuildSurface(segments, segments, (u, v) => {
+    const envelope = Math.sin(Math.pow(v, 0.75) * Math.PI) + 0.05 * (1 - v);
+    const halfWidth = 0.5 * (0.3 * length) * envelope;
+
+    const recurve = -0.3 * length * Math.pow(v, 1.9); // gentle backward (-Z) curve
+    const edgeCurl = 0.02 * length * u * u * v;
+    const lean = asym * 0.02 * length * v;
+
+    return { x: u * halfWidth, y: length * v, z: recurve + edgeCurl + lean };
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Stem                                                               */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Organic S-curved tapered stem.
+ *
+ * Accepts BOTH call styles:
+ *   createStemGeometry(height, bendAmount)              (task-text positional)
+ *   createStemGeometry({ height, bendAmount, seed, radius }) (architecture)
+ *
+ * Builds a THREE.CatmullRomCurve3 from ~5 control points near the Y axis with
+ * a subtle organic S-bend (seeded micro-jitter), then a TubeGeometry
+ * (tubularSegments 64, radialSegments 12) whose per-ring radius is tapered in
+ * post-processing so it narrows slightly toward the flower receptacle end
+ * (top). computeVertexNormals() runs after the taper displacement.
+ *
+ * → { geometry: THREE.TubeGeometry, curve: THREE.CatmullRomCurve3 }
+ * curve.getPointAt(t) / getTangentAt(t) remain usable for leaf/sepal
+ * attachment sampling (arc-length parameterization).
+ */
+function createStemGeometry(...args) {
+  const first = args[0];
+  const opts =
+    typeof first === 'number'
+      ? { height: first, bendAmount: args[1] }
+      : first || {};
+  const height = opts.height !== undefined ? opts.height : 2.0;
+  const bendAmount = opts.bendAmount !== undefined ? opts.bendAmount : 0.16;
+  const seed = opts.seed !== undefined ? opts.seed : 5;
+  const radius = opts.radius !== undefined ? opts.radius : 0.05;
+  partRequirePositive(height, 'height');
+  partRequirePositive(radius, 'radius');
+
+  const rng = partRng(seed);
+  const jitter = (span) => (rng() - 0.5) * span;
+
+  // Subtle organic S-curve: +X lobe, -X lobe, gentle return to the axis.
+  const points = [
+    new THREE.Vector3(0, 0, 0),
+    new THREE.Vector3(bendAmount * 0.75 + jitter(0.04), height * 0.3, bendAmount * 0.18 + jitter(0.03)),
+    new THREE.Vector3(-bendAmount * 0.55 + jitter(0.04), height * 0.62, -bendAmount * 0.22 + jitter(0.03)),
+    new THREE.Vector3(bendAmount * 0.3 + jitter(0.03), height * 0.86, bendAmount * 0.12 + jitter(0.02)),
+    new THREE.Vector3(jitter(0.02), height, jitter(0.02)),
+  ];
+  const curve = new THREE.CatmullRomCurve3(points, false, 'catmullrom', 0.5);
+
+  const tubularSegments = 64;
+  const radialSegments = 12;
+  const taper = 0.25; // radius narrows 25% toward the receptacle end
+  const geometry = new THREE.TubeGeometry(curve, tubularSegments, radius, radialSegments, false);
+
+  // Per-ring radial taper, applied in post-processing (ARCHITECTURE §3.3).
+  const position = geometry.attributes.position;
+  const center = new THREE.Vector3();
+  const vertex = new THREE.Vector3();
+  for (let i = 0; i <= tubularSegments; i++) {
+    const t = i / tubularSegments;
+    curve.getPointAt(t, center);
+    const scale = 1 - taper * t;
+    for (let j = 0; j <= radialSegments; j++) {
+      const idx = i * (radialSegments + 1) + j;
+      vertex.fromBufferAttribute(position, idx).sub(center).multiplyScalar(scale).add(center);
+      position.setXYZ(idx, vertex.x, vertex.y, vertex.z);
+    }
+  }
+  position.needsUpdate = true;
+  geometry.computeVertexNormals(); // after all displacement (§6)
+
+  return { geometry, curve };
+}
+
+/* ------------------------------------------------------------------ */
+/* Stamens (filament + anther)                                        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Slender curved stamen filament.
+ *
+ * Base at the origin, extends along +Y with a gentle +Z bend; the tip sits
+ * near (0, length, bend). Returns a THREE.TubeGeometry, used instanced (~32)
+ * by flowerAssembly.js.
+ */
+function createFilamentGeometry({ length = 0.42, bend = 0.14, radius = 0.012 } = {}) {
+  partRequirePositive(length, 'length');
+
+  const curve = new THREE.CatmullRomCurve3(
+    [
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(0, length * 0.35, bend * 0.2),
+      new THREE.Vector3(0, length * 0.7, bend * 0.6),
+      new THREE.Vector3(0, length * 0.92, bend * 0.92),
+      new THREE.Vector3(0, length, bend),
+    ],
+    false,
+    'catmullrom',
+    0.5
+  );
+  return new THREE.TubeGeometry(curve, 16, radius, 6, false);
+}
+
+/**
+ * Bilobed anther head: an elongated ellipsoid (SphereGeometry scaled ≈
+ * (1, 1.6, 1)) centered at the origin, with a subtle equatorial waist that
+ * gives the two theca lobes a pinched, bilobed silhouette. Used instanced
+ * (~32) at the filament tips.
+ */
+function createAntherGeometry({ radius = 0.035 } = {}) {
+  partRequirePositive(radius, 'radius');
+
+  const geometry = new THREE.SphereGeometry(radius, 14, 12);
+  geometry.scale(1, 1.6, 1);
+
+  // Bilobed waist at the equator (deterministic, no randomness): a deep,
+  // wide Gaussian pinch makes the two theca lobes swell above/below a
+  // narrowed equator, so the head reads as bilobed rather than a plain
+  // ellipsoid.
+  const position = geometry.attributes.position;
+  const halfHeight = 1.6 * radius;
+  for (let i = 0; i < position.count; i++) {
+    const y = position.getY(i);
+    const waist = 1 - 0.28 * Math.exp(-((y / (0.5 * halfHeight)) ** 2));
+    position.setXYZ(i, position.getX(i) * waist, y, position.getZ(i) * waist);
+  }
+  position.needsUpdate = true;
+  geometry.computeVertexNormals(); // after displacement (§6)
+
+  return geometry;
+}
+
+/**
+ * Task-text convenience: the complete stamen unit.
+ *
+ * → { filament: THREE.TubeGeometry, anther: THREE.BufferGeometry }
+ * forwards to the canonical createFilamentGeometry / createAntherGeometry so
+ * both contract sets stay in sync (Phase 3/4 precedent: canonical + alias).
+ */
+function createStamenGeometry({
+  length = 0.42,
+  bend = 0.14,
+  radius = 0.012,
+  antherRadius = 0.035,
+} = {}) {
+  return {
+    filament: createFilamentGeometry({ length, bend, radius }),
+    anther: createAntherGeometry({ radius: antherRadius }),
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Pistil                                                             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Central organic pistil/stigma structure.
+ *
+ * → { receptacle, style, stigma }
+ *   - receptacle: rounded SphereGeometry base centered at the origin — the
+ *     petals and stamens sit on it.
+ *   - style: curved TubeGeometry rising from inside the receptacle upward
+ *     with a gentle seeded-free organic bend.
+ *   - stigma: slightly expanded (flattened) SphereGeometry tip, pre-translated
+ *     onto the style endpoint so style + stigma form one continuous pistil.
+ */
+function createPistilGeometry({ height = 0.45 } = {}) {
+  partRequirePositive(height, 'height');
+
+  const receptacle = new THREE.SphereGeometry(0.33 * height, 20, 14);
+
+  const styleCurve = new THREE.CatmullRomCurve3(
+    [
+      new THREE.Vector3(0, 0.04 * height, 0),
+      new THREE.Vector3(0.05 * height, height * 0.45, 0.04 * height),
+      new THREE.Vector3(-0.03 * height, height * 0.75, -0.02 * height),
+      new THREE.Vector3(0, height * 0.95, 0),
+    ],
+    false,
+    'catmullrom',
+    0.5
+  );
+  const style = new THREE.TubeGeometry(styleCurve, 16, 0.045 * height, 8, false);
+
+  const stigma = new THREE.SphereGeometry(0.12 * height, 16, 12);
+  stigma.scale(1, 0.72, 1); // slightly expanded, flattened stigma head
+  const tip = styleCurve.getPointAt(1);
+  stigma.translate(tip.x, tip.y, tip.z);
+
+  return { receptacle, style, stigma };
+}
+
+/* ------------------------------------------------------------------ */
+/* Dewdrop                                                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Unit dewdrop sphere: THREE.SphereGeometry(1, 16, 12).
+ * Per-droplet scale (≈ 0.01–0.035 botanical units) is applied via the
+ * InstancedMesh matrix in flowerAssembly.js, so one shared geometry serves
+ * every micro-droplet.
+ */
+function createDewdropGeometry() {
+  return new THREE.SphereGeometry(1, 16, 12);
+}
+
+// ===== src/flowerAssembly.js =====
+/**
+ * src/flowerAssembly.js — Phyllotaxis assembly, instancing, bloom morph & theme
+ * controller (Phase 7).
+ *
+ * Conforms to ARCHITECTURE.md §3.4 / §1.4 and the `parametric-flower-modeling`
+ * skill §3:
+ *
+ *  - GOLDEN_ANGLE = 137.508° (radians), PETAL_COUNT = 42 — Fibonacci phyllotaxis.
+ *  - buildFlower({ materials, seed }) assembles the complete flower under one
+ *    root THREE.Group (`flowerRoot`, centered on the Y axis for turntable
+ *    rotation): curved stem, 3 serrated leaves, 5 calyx sepals, the central
+ *    pistil (receptacle + style + stigma), 42 unique petals placed by the
+ *    golden angle (tight upright bud center → wide reflexed outer whorl),
+ *    ~32 instanced curved stamens with pollen anthers, and ~30 instanced
+ *    micro-dewdrops bound to petal/leaf local space.
+ *  - Petal userData: { closedPitch, openPitch, layerRatio, phaseOffset }
+ *    (plus baseScale/azimuth/radius used by the bloom morph).
+ *  - setOpenness(t): clamps to [0, 1] and lerps each petal's base pitch
+ *    between closedPitch and openPitch, with a small per-whorl scale ease.
+ *  - updateTheme(themeName): delegates to materials.applyTheme — in-place
+ *    material mutation, zero geometry regeneration.
+ *  - update(elapsed, dt): whole-group breathing/sway wobble, per-petal
+ *    breathing around the openness pitch (phaseOffset-driven), then
+ *    updateMatrixWorld(true) + dewdrop instance matrices recomputed from the
+ *    attachment list via parent.matrixWorld — droplets always follow bloom
+ *    open/close and sway, never floating in world space.
+ *  - All InstancedMesh updates go through one reusable THREE.Object3D dummy;
+ *    instanceMatrix.needsUpdate is set after every batch.
+ *
+ * Conventions (ARCHITECTURE §1.2/§1.4/§6): no top-level side effects (only
+ * declarations), private helpers are `asm*`-prefixed, no Math.random()
+ * (seeded mulberry32 PRNG), no deprecated Three.js APIs, only
+ * `export function` / `export const` declaration forms.
+ */
+
+
+
+
+/* ------------------------------------------------------------------
+ * Reserved exports (ARCHITECTURE.md §1.4 — declared exactly once here)
+ * ------------------------------------------------------------------ */
+/* ------------------------------------------------------------------ */
+
+/** Fibonacci golden angle in radians: 137.508°. */
+const GOLDEN_ANGLE = 137.508 * (Math.PI / 180);
+
+/** Number of phyllotaxis petals in the corolla. */
+const PETAL_COUNT = 42;
+
+/* ------------------------------------------------------------------
+ * Private constants & helpers (asm* prefix — never collide after bundling)
+ * ------------------------------------------------------------------ */
+/* ------------------------------------------------------------------ */
+
+/** Stem height in botanical units (scene scale: base y = 0, head ≈ y = 2). */
+const asmStemHeight = 2.0;
+
+/** Number of instanced curved stamens (filaments + pollen anthers). */
+const asmStamenCount = 32;
+
+/** Number of instanced micro-dewdrops. */
+const asmDewdropCount = 30;
+
+/** Number of calyx sepals beneath the receptacle. */
+const asmSepalCount = 5;
+
+/** Number of leaves distributed along the stem. */
+const asmLeafCount = 3;
+
+/** Shared stamen filament dimensions (one geometry serves all instances). */
+const asmFilamentLength = 0.42;
+const asmFilamentBend = 0.14;
+
+/** Whole-group sway amplitudes (radians) — subtle organic breathing. */
+const asmSwayAmplitude = 0.015;
+
+/** Per-petal breathing amplitude (radians) around the openness pitch. */
+const asmBreatheAmplitude = 0.02;
+
+/** Default openness matching the #bloom-openness slider bootstrap (0.85). */
+const asmDefaultOpenness = 0.85;
+
+/** Deterministic mulberry32-style PRNG stream (no Math.random anywhere). */
+function asmRng(seed) {
+  let a = (seed >>> 0) + 0x6d2b79f5;
+  return function next() {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Linear interpolation. */
+function asmLerp(a, b, t) {
+  return a + (b - a) * t;
+}
+
+/** Clamp to the [0, 1] openness band. */
+function asmClamp01(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return Math.min(Math.max(n, 0), 1);
+}
+
+/**
+ * Apply one petal's bloom pose: pitch lerped between closedPitch and
+ * openPitch (plus an optional breathing term) and a small per-whorl scale
+ * ease so the bud reads compact when closed and full when open.
+ */
+function asmApplyPetalPose(mesh, openness, breathe) {
+  const ud = mesh.userData;
+  const pitch = asmLerp(ud.closedPitch, ud.openPitch, openness);
+  mesh.rotation.x = pitch + (breathe || 0);
+  mesh.scale.setScalar(ud.baseScale * (0.94 + 0.06 * openness));
+}
+
+/**
+ * Sample one point on a geometry's surface (exact vertex position + normal),
+ * used to bind dewdrops precisely to petal/leaf surfaces.
+ * → { point: THREE.Vector3, normal: THREE.Vector3 }
+ */
+function asmSampleSurfacePoint(geometry, rng) {
+  const position = geometry.attributes.position;
+  const normal = geometry.attributes.normal;
+  const index = Math.floor(rng() * position.count) % position.count;
+  const point = new THREE.Vector3().fromBufferAttribute(position, index);
+  const n = new THREE.Vector3().fromBufferAttribute(normal, index);
+  if (n.lengthSq() < 1e-12) n.set(0, 0, 1);
+  return { point, normal: n };
+}
+
+/**
+ * Recompute every dewdrop instance matrix from the attachment list.
+ * Each droplet's world position is derived from its parent's matrixWorld;
+ * because the InstancedMesh itself lives inside the swaying flowerRoot, the
+ * result is converted back into flowerRoot-local space (the inverse of
+ * flowerRoot.matrixWorld) so droplets render exactly on their parents.
+ */
+function asmRefreshDewdrops(dummy, rootInverse, dewMesh, attachments) {
+  for (let i = 0; i < attachments.length; i++) {
+    const attachment = attachments[i];
+    dummy.position
+      .copy(attachment.localPos)
+      .applyMatrix4(attachment.parent.matrixWorld)
+      .applyMatrix4(rootInverse);
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.setScalar(attachment.scale);
+    dummy.updateMatrix();
+    dewMesh.setMatrixAt(i, dummy.matrix);
+  }
+  dewMesh.instanceMatrix.needsUpdate = true;
+}
+
+/**
+ * Build the ~32 instanced curved stamens (filaments + pollen anthers) as a
+ * dome around the pistil inside the corolla. Instance matrices are computed
+ * once at build time — stamens are static relative to the group.
+ * → { filaments: THREE.InstancedMesh, anthers: THREE.InstancedMesh }
+ */
+function asmBuildStamens(materials, head, rng) {
+  const filaments = new THREE.InstancedMesh(
+    createFilamentGeometry({ length: asmFilamentLength, bend: asmFilamentBend, radius: 0.012 }),
+    materials.filament,
+    asmStamenCount
+  );
+  const anthers = new THREE.InstancedMesh(
+    createAntherGeometry({ radius: 0.035 }),
+    materials.anther,
+    asmStamenCount
+  );
+
+  const dummy = new THREE.Object3D();
+  dummy.rotation.order = 'YXZ';
+  const tip = new THREE.Vector3();
+
+  for (let j = 0; j < asmStamenCount; j++) {
+    // Golden-ratio fractional spread → deterministic, evenly-filled dome.
+    const frac = (j * 0.6180339887498949) % 1;
+    const azimuth = j * GOLDEN_ANGLE;
+    const radius = 0.05 + 0.08 * frac;
+    const tilt = 0.22 + 0.55 * frac; // inner stamens upright, outer splayed
+
+    dummy.position.set(
+      head.x + radius * Math.sin(azimuth),
+      head.y + 0.04,
+      head.z + radius * Math.cos(azimuth)
+    );
+    dummy.rotation.set(tilt, azimuth, 0);
+    dummy.scale.setScalar(0.85 + 0.3 * rng());
+    dummy.updateMatrix();
+    filaments.setMatrixAt(j, dummy.matrix);
+
+    // Anther sits exactly at the (scaled) filament tip, tilted organically.
+    tip.set(0, asmFilamentLength, asmFilamentBend).applyMatrix4(dummy.matrix);
+    dummy.position.copy(tip);
+    dummy.rotation.x += (rng() - 0.5) * 0.25;
+    dummy.rotation.z = (rng() - 0.5) * 0.3;
+    dummy.scale.setScalar(0.9 + 0.25 * rng());
+    dummy.updateMatrix();
+    anthers.setMatrixAt(j, dummy.matrix);
+  }
+
+  filaments.instanceMatrix.needsUpdate = true;
+  anthers.instanceMatrix.needsUpdate = true;
+  filaments.castShadow = true;
+  filaments.receiveShadow = true;
+  anthers.castShadow = true;
+  anthers.receiveShadow = true;
+  return { filaments, anthers };
+}
+
+/**
+ * Build the ~30 instanced micro-dewdrops bound to petal/leaf local space.
+ * Droplets are sampled from exact surface vertices (with a slight normal
+ * offset so each droplet half-sits on the blade) and stored as attachments
+ * [{ parent: Mesh, localPos: Vector3, scale }]. Their instance matrices are
+ * recomputed from parent.matrixWorld every update, so they follow bloom
+ * open/close and sway naturally — never floating in world space.
+ * → { mesh: THREE.InstancedMesh, attachments: Array }
+ */
+function asmBuildDewdrops(materials, petals, leaves, rng) {
+  const mesh = new THREE.InstancedMesh(
+    createDewdropGeometry(),
+    materials.dew,
+    asmDewdropCount
+  );
+  const attachments = [];
+
+  // 18 droplets spread across the petals (one every ~2.3rd petal).
+  const petalDrops = 18;
+  for (let k = 0; k < petalDrops; k++) {
+    const petal = petals[Math.round((k * (PETAL_COUNT - 1)) / (petalDrops - 1))];
+    const sample = asmSampleSurfacePoint(petal.geometry, rng);
+    const scale = 0.012 + rng() * 0.02; // varied sizes: 0.012–0.032
+    attachments.push({
+      parent: petal,
+      localPos: sample.point.addScaledVector(sample.normal, scale * 0.5),
+      scale,
+    });
+  }
+
+  // The remaining 12 droplets ride on the leaves (4 per leaf).
+  const leafDrops = asmDewdropCount - petalDrops;
+  for (let k = 0; k < leafDrops; k++) {
+    const leaf = leaves[k % leaves.length];
+    const sample = asmSampleSurfacePoint(leaf.geometry, rng);
+    const scale = 0.014 + rng() * 0.018;
+    attachments.push({
+      parent: leaf,
+      localPos: sample.point.addScaledVector(sample.normal, scale * 0.5),
+      scale,
+    });
+  }
+
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  return { mesh, attachments };
+}
+
+/* ------------------------------------------------------------------
+ * Main assembly (ARCHITECTURE.md §3.4)
+ * ------------------------------------------------------------------ */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Assemble the complete hyper-realistic flower under a single root Group.
+ *
+ * @param {object}  options
+ * @param {object}  [options.materials] — botanical material bundle from
+ *   materials.js createBotanicalMaterials(); created internally when omitted.
+ * @param {number}  [options.seed = 1337] — deterministic layout seed.
+ *
+ * → { group, flowerRoot, petals, leaves, sepals, stem, pistil, filaments,
+ *     anthers, dewdrops, openness, setOpenness, updateTheme, update, materials }
+ *
+ * Scene scale: stem base at y = 0, receptacle/flower head near y ≈ 2.0,
+ * world Y-up; the root Group sits at the origin so OrbitControls' turntable
+ * rotation spins the flower around its own axis.
+ */
+function buildFlower({ materials, seed = 1337 } = {}) {
+  const mats = materials || createBotanicalMaterials({ theme: 'crimson', seed });
+  const rng = asmRng(seed);
+
+  const flowerRoot = new THREE.Group();
+  flowerRoot.name = 'flowerRoot';
+
+  /* ---- Stem: organic S-curve, base at the origin ------------------- */
+  const { geometry: stemGeometry, curve: stemCurve } = createStemGeometry({
+    height: asmStemHeight,
+    bendAmount: 0.16,
+    seed: seed + 5,
+  });
+  const stem = new THREE.Mesh(stemGeometry, mats.stem);
+  stem.castShadow = true;
+  stem.receiveShadow = true;
+  flowerRoot.add(stem);
+
+  // Flower head anchor: the stem's top point (≈ (0, 2, 0)).
+  const head = stemCurve.getPointAt(1);
+
+  /* ---- Pistil: receptacle + curved style + stigma at the head ------ */
+  const pistilParts = createPistilGeometry({ height: 0.45 });
+  const pistil = new THREE.Group();
+  pistil.name = 'pistil';
+  pistil.position.copy(head);
+  const receptacle = new THREE.Mesh(pistilParts.receptacle, mats.pistil);
+  const style = new THREE.Mesh(pistilParts.style, mats.pistil);
+  const stigma = new THREE.Mesh(pistilParts.stigma, mats.pistil);
+  for (const part of [receptacle, style, stigma]) {
+    part.castShadow = true;
+    part.receiveShadow = true;
+    pistil.add(part);
+  }
+  flowerRoot.add(pistil);
+
+  /* ---- Sepals: 5 calyx blades beneath the receptacle --------------- */
+  const sepals = [];
+  for (let k = 0; k < asmSepalCount; k++) {
+    const azimuth = (k / asmSepalCount) * Math.PI * 2 + 0.35;
+    const sepal = new THREE.Mesh(
+      createSepalGeometry({ length: 0.5, seed: 7 + k }),
+      mats.sepal
+    );
+    sepal.rotation.order = 'YXZ';
+    sepal.position.set(
+      head.x + 0.1 * Math.sin(azimuth),
+      head.y - 0.04,
+      head.z + 0.1 * Math.cos(azimuth)
+    );
+    // Tilted past horizontal so the pointed tips sweep down-and-outward.
+    sepal.rotation.set(2.45 + (rng() - 0.5) * 0.15, azimuth, 0);
+    sepal.scale.setScalar(0.9 + 0.2 * rng());
+    sepal.castShadow = true;
+    sepal.receiveShadow = true;
+    flowerRoot.add(sepal);
+    sepals.push(sepal);
+  }
+
+  /* ---- Leaves: 3 natural blades along the stem --------------------- */
+  const leaves = [];
+  const leafSpecs = [
+    { t: 0.3, azimuth: 0.7, tilt: 1.3, scale: 1.15, seed: 91 },
+    { t: 0.48, azimuth: 2.8, tilt: 1.18, scale: 0.92, seed: 92 },
+    { t: 0.66, azimuth: 4.9, tilt: 1.42, scale: 1.05, seed: 93 },
+  ];
+  for (let i = 0; i < asmLeafCount; i++) {
+    const spec = leafSpecs[i];
+    const leaf = new THREE.Mesh(
+      createLeafGeometry({ seed: spec.seed, length: 1.3, width: 0.45 }),
+      mats.leaf
+    );
+    leaf.position.copy(stemCurve.getPointAt(spec.t));
+    leaf.rotation.order = 'YXZ';
+    leaf.rotation.set(spec.tilt, spec.azimuth, (rng() - 0.5) * 0.2);
+    leaf.scale.setScalar(spec.scale);
+    leaf.castShadow = true;
+    leaf.receiveShadow = true;
+    flowerRoot.add(leaf);
+    leaves.push(leaf);
+  }
+
+  /* ---- Stamens: ~32 instanced curved filaments + pollen anthers ---- */
+  const { filaments, anthers } = asmBuildStamens(mats, head, rng);
+  flowerRoot.add(filaments);
+  flowerRoot.add(anthers);
+
+  /* ---- Petals: 42 unique phyllotaxis blades ------------------------ */
+  const petals = [];
+  for (let i = 0; i < PETAL_COUNT; i++) {
+    const t = i / (PETAL_COUNT - 1); // whorl ratio: 0 = bud center, 1 = outer
+
+    // Whorl mapping per the parametric-flower-modeling skill:
+    //   inner (t≈0): small, tight cupping, upright  (0.15 → 0.35 rad)
+    //   outer (t≈1): large, strong curl, reflexed  (0.55 → 1.35 rad)
+    const closedPitch = asmLerp(0.15, 0.55, t);
+    const openPitch = asmLerp(0.35, 1.35, t);
+    const baseScale = asmLerp(0.6, 1.0, t) * (0.96 + 0.08 * rng());
+
+    const geometry = createPetalGeometry({
+      length: asmLerp(1.15, 1.55, t),
+      width: asmLerp(0.7, 0.95, t),
+      curl: asmLerp(0.22, 0.4, t),
+      cupDepth: asmLerp(0.2, 0.12, t),
+      ruffle: asmLerp(0.03, 0.07, t),
+      seed: seed + i * 17,
+    });
+
+    const petal = new THREE.Mesh(geometry, mats.petal);
+    petal.rotation.order = 'YXZ';
+
+    const azimuth = i * GOLDEN_ANGLE;
+    // Per-index radial offset + subtle vertical stagger prevent z-fighting
+    // and petal self-intersection between whorls.
+    const radius = 0.12 + 0.2 * t;
+    petal.position.set(
+      head.x + radius * Math.sin(azimuth),
+      head.y + 0.05 - 0.1 * t + (rng() - 0.5) * 0.015,
+      head.z + radius * Math.cos(azimuth)
+    );
+    petal.rotation.y = azimuth;
+
+    petal.userData = {
+      closedPitch,
+      openPitch,
+      layerRatio: t,
+      phaseOffset: i * 0.7,
+      baseScale,
+      azimuth,
+      radius,
+    };
+
+    petal.castShadow = true;
+    petal.receiveShadow = true;
+    flowerRoot.add(petal);
+    petals.push(petal);
+  }
+
+  /* ---- Micro-dewdrops: bound to petal/leaf local space ------------- */
+  const dew = asmBuildDewdrops(mats, petals, leaves, rng);
+  const dewdrops = dew.mesh;
+  flowerRoot.add(dewdrops);
+
+  /* ---- Bloom morph state & controls -------------------------------- */
+  let openness = asmDefaultOpenness;
+
+  // Reusable temporaries for the per-frame update path.
+  const dummy = new THREE.Object3D();
+  const rootInverse = new THREE.Matrix4();
+
+  function setOpenness(value) {
+    openness = asmClamp01(value);
+    for (let i = 0; i < petals.length; i++) {
+      asmApplyPetalPose(petals[i], openness, 0);
+    }
+  }
+
+  function updateTheme(themeName) {
+    // In-place material mutation (applyTheme regenerates only the petal
+    // albedo canvas and retints sheen/attenuation) — every petal shares
+    // mats.petal, so no geometry is regenerated and no mesh is swapped.
+    applyTheme(mats, themeName);
+    return mats;
+  }
+
+  function update(elapsed, dt) {
+    // 1. Whole-group breathing/sway wobble around the turntable axis.
+    flowerRoot.rotation.x = Math.sin(elapsed * 0.6) * asmSwayAmplitude;
+    flowerRoot.rotation.z = Math.cos(elapsed * 0.47) * asmSwayAmplitude;
+
+    // 2. Per-petal breathing: pitch oscillates around the openness pitch,
+    //    phase-offset per whorl index. The stored openness is never mutated.
+    for (let i = 0; i < petals.length; i++) {
+      const breathe =
+        Math.sin(elapsed * 1.1 + petals[i].userData.phaseOffset) * asmBreatheAmplitude;
+      asmApplyPetalPose(petals[i], openness, breathe);
+    }
+
+    // 3. Refresh world matrices, then rebind every dewdrop to its parent
+    //    surface via matrixWorld (droplets follow bloom motion + sway).
+    flowerRoot.updateMatrixWorld(true);
+    rootInverse.copy(flowerRoot.matrixWorld).invert();
+    asmRefreshDewdrops(dummy, rootInverse, dewdrops, dew.attachments);
+  }
+
+  // Apply the initial pose so the flower is consistent before frame one.
+  setOpenness(openness);
+  flowerRoot.updateMatrixWorld(true);
+  rootInverse.copy(flowerRoot.matrixWorld).invert();
+  asmRefreshDewdrops(dummy, rootInverse, dewdrops, dew.attachments);
+
+  const api = {
+    group: flowerRoot,
+    flowerRoot,
+    petals,
+    leaves,
+    sepals,
+    stem,
+    pistil,
+    filaments,
+    anthers,
+    dewdrops,
+    materials: mats,
+    setOpenness,
+    updateTheme,
+    update,
+    get openness() {
+      return openness;
+    },
+  };
+  return api;
+}
+
+/**
+ * Task-text entry point: build the complete hyper-realistic flower with an
+ * internally created material bundle for the given theme.
+ *
+ * @param {string} [initialTheme = 'crimson'] — one of crimson/peach/ivory/violet.
+ *   Unknown names throw RangeError (from materials.js).
+ *
+ * → { flowerRoot, petals, leaves, updateTheme(themeName), setOpenness(value) }
+ *   (plus the architecture-compatible aliases group/update/openness and the
+ *   instanced stamen/dewdrop meshes, so Phase 8 can wire everything from one
+ *   returned object).
+ */
+function buildRealisticFlower(initialTheme = 'crimson') {
+  const materials = createBotanicalMaterials({ theme: initialTheme });
+  const flower = buildFlower({ materials });
+  return {
+    flowerRoot: flower.flowerRoot,
+    group: flower.group,
+    petals: flower.petals,
+    leaves: flower.leaves,
+    updateTheme: flower.updateTheme,
+    setOpenness: flower.setOpenness,
+    update: flower.update,
+    filaments: flower.filaments,
+    anthers: flower.anthers,
+    dewdrops: flower.dewdrops,
+    materials: flower.materials,
+    get openness() {
+      return flower.openness;
+    },
+  };
+}
+
+// ===== src/sceneSetup.js =====
+// src/sceneSetup.js — Phase 3
+// Three.js r170 studio rendering pipeline: WebGL renderer, camera, OrbitControls,
+// PMREM/RoomEnvironment reflections, 3-point studio lighting, and subtle bloom
+// post-processing. Implements the locked ARCHITECTURE.md §3.5 contract and the
+// threejs-studio-pipeline skill rules. No top-level side effects (declarations only),
+// all module-private helpers are `scn*`-prefixed (ARCHITECTURE.md §1.4).
+
+
+
+
+
+
+
+
+
+// --- Module-private constants (scn* prefixed; declared, never evaluated at top level) ---
+
+const scnDEG2RAD = Math.PI / 180;
+const scnLIGHT_OFFSET_DEG = 150; // key ↔ rim angular separation (preserved by updateLightAngle)
+
+// Fixed orbit radii/heights for the two directional lights (Y-axis orbit, heights preserved).
+const scnKEY_RADIUS = 4.6;
+const scnKEY_HEIGHT = 3.4;
+const scnRIM_RADIUS = 4.2;
+const scnRIM_HEIGHT = 2.7;
+
+const scnKEY_INTENSITY = 2.8;   // warm key (physically-correct lighting defaults in r170)
+const scnRIM_INTENSITY = 1.5;   // cool rim
+const scnUPLIGHT_INTENSITY = 3.2; // soft warm translucency uplight
+
+/** Viewport size for the mount element, falling back to the window (never 0×0). */
+function scnViewportSize(mount) {
+  return {
+    width: Math.max(1, mount.clientWidth || window.innerWidth || 1),
+    height: Math.max(1, mount.clientHeight || window.innerHeight || 1)
+  };
+}
+
+/** Recursively dispose geometries/materials of a disposable scene graph (RoomEnvironment). */
+function scnDisposeScene(root) {
+  root.traverse((obj) => {
+    if (obj.geometry) obj.geometry.dispose();
+    if (obj.material) {
+      if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+      else obj.material.dispose();
+    }
+  });
+  if (typeof root.dispose === 'function') root.dispose();
+}
+
+/**
+ * Build the complete studio scene pipeline.
+ *
+ * @param {{ container: HTMLElement|string }} options — mount element (or element id)
+ *   for the renderer canvas; typically `document.getElementById('canvas-container')`.
+ * @returns {{
+ *   scene: THREE.Scene,
+ *   camera: THREE.PerspectiveCamera,
+ *   renderer: THREE.WebGLRenderer,
+ *   composer: EffectComposer,
+ *   controls: OrbitControls,
+ *   bloomPass: UnrealBloomPass,
+ *   keyLight: THREE.DirectionalLight,
+ *   rimLight: THREE.DirectionalLight,
+ *   upLight: THREE.PointLight,
+ *   lights: { key: DirectionalLight, rim: DirectionalLight, up: PointLight },
+ *   updateLightAngle: (degrees: number) => void,
+ *   resize: () => void,
+ *   dispose: () => void
+ * }}
+ */
+function createStudioScene({ container } = {}) {
+  const mount = typeof container === 'string' ? document.getElementById(container) : container;
+  if (!mount) {
+    throw new Error('[flower] createStudioScene: a valid container element is required');
+  }
+
+  const viewport = scnViewportSize(mount);
+
+  // ---------------------------------------------------------------------------
+  // Renderer — modern r170 configuration (no deprecated encoding APIs).
+  // ---------------------------------------------------------------------------
+  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.1;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setSize(viewport.width, viewport.height);
+  mount.appendChild(renderer.domElement);
+
+  // ---------------------------------------------------------------------------
+  // Scene & camera — framed on the flower head (receptacle near y ≈ 2.0).
+  // ---------------------------------------------------------------------------
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0c0f14); // matches the index.html studio gradient tone
+
+  const camera = new THREE.PerspectiveCamera(40, viewport.width / viewport.height, 0.1, 100);
+  camera.position.set(0, 2.4, 6.2);
+  camera.lookAt(0, 1.9, 0);
+
+  // ---------------------------------------------------------------------------
+  // OrbitControls — damped, auto-rotating, constrained around the flower head.
+  // ---------------------------------------------------------------------------
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.06;
+  controls.autoRotate = true;
+  controls.autoRotateSpeed = 1.0;
+  controls.target.set(0, 1.9, 0);
+  controls.minDistance = 3;
+  controls.maxDistance = 12;
+  controls.maxPolarAngle = 1.65; // keep the camera above the ground plane
+  controls.update();
+
+  // ---------------------------------------------------------------------------
+  // Procedural studio environment — PMREM-filtered RoomEnvironment reflections.
+  // ---------------------------------------------------------------------------
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envScene = new RoomEnvironment();
+  scene.environment = pmrem.fromScene(envScene, 0.04).texture;
+  pmrem.dispose();
+  scnDisposeScene(envScene);
+
+  // ---------------------------------------------------------------------------
+  // 3-point studio lighting.
+  // ---------------------------------------------------------------------------
+  // Shared aim target so key/rim lights point at the flower head, not the origin.
+  const headTarget = new THREE.Object3D();
+  headTarget.position.set(0, 1.9, 0);
+  scene.add(headTarget);
+
+  // Key light: warm, shadow-casting, tight 2048² frustum.
+  const keyLight = new THREE.DirectionalLight(0xfff4e6, scnKEY_INTENSITY);
+  keyLight.castShadow = true;
+  keyLight.shadow.mapSize.set(2048, 2048);
+  keyLight.shadow.camera.left = -5;
+  keyLight.shadow.camera.right = 5;
+  keyLight.shadow.camera.top = 5;
+  keyLight.shadow.camera.bottom = -5;
+  keyLight.shadow.camera.near = 0.5;
+  keyLight.shadow.camera.far = 20;
+  keyLight.shadow.bias = -0.0005;
+  keyLight.shadow.normalBias = 0.02;
+  keyLight.target = headTarget;
+  scene.add(keyLight);
+
+  // Rim light: cool, positioned behind the bloom for velvet sheen / petal edges.
+  const rimLight = new THREE.DirectionalLight(0xb8d4ff, scnRIM_INTENSITY);
+  rimLight.castShadow = false;
+  rimLight.target = headTarget;
+  scene.add(rimLight);
+
+  // Translucency uplight: soft warm point light below the flower head (SSS glow, no shadows).
+  const upLight = new THREE.PointLight(0xffd9ae, scnUPLIGHT_INTENSITY, 6, 2);
+  upLight.position.set(0, 1.15, 0.7);
+  upLight.castShadow = false;
+  scene.add(upLight);
+
+  /**
+   * Orbit the key and rim lights around the Y axis at fixed radii/heights,
+   * preserving their ~150° relative angular offset. `degrees` is in degrees (0–360).
+   * @param {number} degrees
+   */
+  function updateLightAngle(degrees) {
+    const deg = Number.isFinite(degrees) ? ((degrees % 360) + 360) % 360 : 0;
+    const keyAzimuth = deg * scnDEG2RAD;
+    const rimAzimuth = (deg + scnLIGHT_OFFSET_DEG) * scnDEG2RAD;
+    keyLight.position.set(
+      Math.cos(keyAzimuth) * scnKEY_RADIUS,
+      scnKEY_HEIGHT,
+      Math.sin(keyAzimuth) * scnKEY_RADIUS
+    );
+    rimLight.position.set(
+      Math.cos(rimAzimuth) * scnRIM_RADIUS,
+      scnRIM_HEIGHT,
+      Math.sin(rimAzimuth) * scnRIM_RADIUS
+    );
+  }
+  updateLightAngle(35); // bootstrap azimuth per ARCHITECTURE.md §2 (#light-angle default)
+
+  // ---------------------------------------------------------------------------
+  // Post-processing — fixed order: RenderPass → UnrealBloomPass → OutputPass.
+  // Bloom is deliberately subtle (threshold 0.85, strength 0.28, radius 0.55) so
+  // only specular dewdrops and sunlit petal rims glow.
+  // ---------------------------------------------------------------------------
+  const composer = new EffectComposer(renderer);
+  composer.addPass(new RenderPass(scene, camera));
+  const bloomPass = new UnrealBloomPass(
+    new THREE.Vector2(viewport.width, viewport.height),
+    0.28, // strength
+    0.55, // radius
+    0.85  // threshold
+  );
+  composer.addPass(bloomPass);
+  composer.addPass(new OutputPass());
+
+  // ---------------------------------------------------------------------------
+  // Resize — self-registered, idempotent, safe to call manually.
+  // ---------------------------------------------------------------------------
+  function resize() {
+    const size = scnViewportSize(mount);
+    camera.aspect = size.width / size.height;
+    camera.updateProjectionMatrix();
+    renderer.setSize(size.width, size.height);
+    composer.setSize(size.width, size.height);
+  }
+  window.addEventListener('resize', resize);
+
+  // ---------------------------------------------------------------------------
+  // Dispose — release GPU resources and detach listeners/canvas.
+  // ---------------------------------------------------------------------------
+  function dispose() {
+    window.removeEventListener('resize', resize);
+    controls.dispose();
+    bloomPass.dispose();
+    if (typeof composer.dispose === 'function') composer.dispose();
+    if (scene.environment && typeof scene.environment.dispose === 'function') {
+      scene.environment.dispose();
+    }
+    renderer.dispose();
+    if (renderer.domElement.parentNode === mount) {
+      mount.removeChild(renderer.domElement);
+    }
+  }
+
+  return {
+    scene,
+    camera,
+    renderer,
+    composer,
+    controls,
+    bloomPass,
+    keyLight,
+    rimLight,
+    upLight,
+    lights: { key: keyLight, rim: rimLight, up: upLight },
+    updateLightAngle,
+    resize,
+    dispose
+  };
+}
+
+/**
+ * Task-spec alias of the canonical factory above: accepts the mount container
+ * directly (element or element id) and forwards to `createStudioScene`.
+ * Exported under both names so ARCHITECTURE.md §1.4 reserved identifiers and
+ * the Phase 3 task contract are simultaneously satisfied.
+ *
+ * @param {HTMLElement|string} container — mount element (or element id)
+ * @returns {object} studio pipeline handle (see {@link createStudioScene})
+ */
+function initScene(container) {
+  return createStudioScene({ container });
+}
+
+// ===== src/main.js =====
+// src/main.js — Phase 8
+// Application entry point: wires the studio pipeline (sceneSetup.js) to the
+// hyper-realistic flower (flowerAssembly.js), adds a gentle pollen/dust mote
+// field, binds every interactive UI control from index.html (ARCHITECTURE.md §2),
+// and runs the clamped-delta requestAnimationFrame loop with composer.render().
+// Exports nothing; all bootstrap runs as top-level side effects (safe because this
+// module is concatenated last by bundle.ps1). Follows the threejs-studio-pipeline skill.
+
+
+
+
+
+// --- Pollen/dust mote field constants (ARCHITECTURE.md §3.6, task: ~80 motes) ---
+
+const POLLEN_COUNT = 80;
+const POLLEN_COLOR = 0xd9a441;      // golden ochre, matches the anther pollen tone
+const POLLEN_SIZE = 0.05;
+const POLLEN_HEAD_Y = 1.9;          // cloud centred on the flower head
+const POLLEN_SPIN_SPEED = 0.05;     // rad/s turntable drift of the whole Points cloud
+const POLLEN_BOB_AMPLITUDE = 0.06;  // gentle vertical bob (object-level, no attribute rewrites)
+
+// Deterministic PRNG (mulberry32) — the whole app avoids Math.random().
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a |= 0;
+    a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Soft radial-gradient sprite so each mote renders as a glowing dust speck
+ * instead of a hard square. Generated on an offscreen canvas (never appended).
+ */
+function createPollenSprite() {
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const gradient = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  gradient.addColorStop(0, 'rgba(255, 228, 168, 0.95)');
+  gradient.addColorStop(0.4, 'rgba(217, 164, 65, 0.55)');
+  gradient.addColorStop(1, 'rgba(217, 164, 65, 0)');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, size, size);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+/**
+ * ~80 soft golden pollen/dust motes drifting in a gentle cloud around the
+ * flower head. Animated cheaply per-frame (object rotation + Y bob only —
+ * no per-frame attribute rewrites), per ARCHITECTURE.md §3.6 step 5.
+ */
+function createPollenField() {
+  const rng = mulberry32(20240);
+  const positions = new Float32Array(POLLEN_COUNT * 3);
+  for (let i = 0; i < POLLEN_COUNT; i += 1) {
+    const angle = rng() * Math.PI * 2;
+    const radius = 0.5 + rng() * 2.4;
+    positions[i * 3] = Math.cos(angle) * radius;
+    positions[i * 3 + 1] = POLLEN_HEAD_Y + (rng() - 0.5) * 2.6;
+    positions[i * 3 + 2] = Math.sin(angle) * radius;
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+
+  const material = new THREE.PointsMaterial({
+    color: POLLEN_COLOR,
+    size: POLLEN_SIZE,
+    map: createPollenSprite(),
+    sizeAttenuation: true,
+    transparent: true,
+    opacity: 0.85,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending
+  });
+
+  const points = new THREE.Points(geometry, material);
+  points.name = 'pollenField';
+  return points;
+}
+
+// ---------------------------------------------------------------------------
+// DOM hooks (ARCHITECTURE.md §2). Fail fast: abort bootstrap if any are missing.
+// ---------------------------------------------------------------------------
+
+const REQUIRED_IDS = [
+  'canvas-container',
+  'ui-panel',
+  'toggle-ui',
+  'auto-rotate',
+  'rotation-speed',
+  'bloom-openness',
+  'light-angle'
+];
+
+const uiPanel = document.getElementById('ui-panel');
+const toggleBtn = document.getElementById('toggle-ui');
+const autoRotateEl = document.getElementById('auto-rotate');
+const rotationSpeedEl = document.getElementById('rotation-speed');
+const bloomOpennessEl = document.getElementById('bloom-openness');
+const lightAngleEl = document.getElementById('light-angle');
+const themeButtons = Array.from(document.querySelectorAll('.theme-btn'));
+
+const missingIds = REQUIRED_IDS.filter((id) => !document.getElementById(id));
+if (missingIds.length > 0) {
+  for (const id of missingIds) {
+    console.error(`[flower] missing #${id}`);
+  }
+  console.error('[flower] aborting bootstrap: required DOM hooks are missing');
+} else {
+  bootstrap();
+}
+
+// ---------------------------------------------------------------------------
+// Bootstrap
+// ---------------------------------------------------------------------------
+
+function bootstrap() {
+  // 1. Studio pipeline (renderer, camera, OrbitControls, lights, bloom composer).
+  const studio = initScene(document.getElementById('canvas-container'));
+
+  // 2. Hyper-realistic flower (crimson theme initially, per index.html default).
+  const flower = buildRealisticFlower('crimson');
+  studio.scene.add(flower.flowerRoot);
+
+  // 3. Subtle ambient pollen/dust mote field.
+  const pollen = createPollenField();
+  studio.scene.add(pollen);
+
+  // 4. Interactive UI bindings + initial values applied once.
+  bindUI(studio, flower);
+
+  // 5. Animation loop.
+  startLoop(studio, flower, pollen);
+}
+
+/**
+ * Bind every control from index.html exactly per ARCHITECTURE.md §2:
+ *  - #toggle-ui        → toggle .ui-hidden on #ui-panel, keep aria-expanded in sync
+ *  - #auto-rotate      → controls.autoRotate
+ *  - #rotation-speed   → controls.autoRotateSpeed (turntable smoothness)
+ *  - #bloom-openness   → flower.setOpenness (bloom morph)
+ *  - #light-angle      → studio.updateLightAngle (key/rim orbit, 150° offset kept)
+ *  - .theme-btn        → flower.updateTheme + swap .active among all theme buttons
+ */
+function bindUI(studio, flower) {
+  const { controls } = studio;
+
+  toggleBtn.addEventListener('click', () => {
+    const hidden = uiPanel.classList.toggle('ui-hidden');
+    toggleBtn.setAttribute('aria-expanded', hidden ? 'false' : 'true');
+  });
+
+  autoRotateEl.addEventListener('change', () => {
+    controls.autoRotate = autoRotateEl.checked;
+  });
+
+  rotationSpeedEl.addEventListener('input', () => {
+    controls.autoRotateSpeed = parseFloat(rotationSpeedEl.value);
+  });
+
+  bloomOpennessEl.addEventListener('input', () => {
+    flower.setOpenness(parseFloat(bloomOpennessEl.value));
+  });
+
+  lightAngleEl.addEventListener('input', () => {
+    studio.updateLightAngle(parseFloat(lightAngleEl.value));
+  });
+
+  for (const btn of themeButtons) {
+    btn.addEventListener('click', () => {
+      const theme = btn.dataset.theme;
+      if (!theme) return;
+      flower.updateTheme(theme);
+      themeButtons.forEach((b) => b.classList.toggle('active', b === btn));
+    });
+  }
+
+  // Apply the initial slider/checkbox values exactly once at bootstrap.
+  controls.autoRotate = autoRotateEl.checked;
+  controls.autoRotateSpeed = parseFloat(rotationSpeedEl.value);
+  flower.setOpenness(parseFloat(bloomOpennessEl.value));
+  studio.updateLightAngle(parseFloat(lightAngleEl.value));
+
+  // Keep the .active highlight consistent with the crimson default material theme.
+  themeButtons.forEach((b) => b.classList.toggle('active', b.dataset.theme === 'crimson'));
+}
+
+/**
+ * requestAnimationFrame loop per ARCHITECTURE.md §3.6 step 7 and the
+ * threejs-studio-pipeline skill §4: clamped delta (smooth after tab switching),
+ * damped turntable via controls.update(), organic breathing/sway through
+ * flower.update(), gentle pollen drift, and composer.render() — never the
+ * bare renderer. Window resize handling is owned by sceneSetup.js's
+ * self-registered listener (camera aspect, renderer + composer sizing), so no
+ * duplicate listener is registered here.
+ */
+function startLoop(studio, flower, pollen) {
+  const clock = new THREE.Clock();
+
+  function animate() {
+    requestAnimationFrame(animate);
+    const delta = Math.min(clock.getDelta(), 0.05); // clamp after tab switching
+    const elapsed = clock.elapsedTime;
+
+    studio.controls.update();                    // damping + smooth turntable auto-rotation
+    flower.update(elapsed, delta);               // breathing/sway + dewdrop matrixWorld follow
+    pollen.rotation.y += delta * POLLEN_SPIN_SPEED; // drifting pollen cloud
+    pollen.position.y = Math.sin(elapsed * 0.35) * POLLEN_BOB_AMPLITUDE; // soft vertical bob
+    studio.composer.render();                    // RenderPass → UnrealBloomPass → OutputPass
+  }
+
+  animate();
+}
+</script>
+</body>
+</html>

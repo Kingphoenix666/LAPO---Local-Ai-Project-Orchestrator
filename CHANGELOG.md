@@ -2,6 +2,15 @@
 All notable changes to **LAPO (Local AI Project Orchestrator)** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ---
+## [1.4.7] - 2026-12-10
+### Added
+- **Narrow Strata `q4_lite` (`>= 0.1.77`) Qwen4 `reasoning_effort` Compatibility (`lapo/adapters/strata_capabilities.py`, `lapo/adapters/strata_adapter.py`):** Added read-only Strata CLI engine-family version inspection (`q4_lite`) and exact-model Qwen4 capability gating so `reasoning_effort` (`none`..`xhigh`) is sent cleanly to Strata Qwen4 `q4_lite >= 0.1.77` (plus an explicit `strata_qwen4_effort_opt_in` escape hatch for unverified versions) without relaxing guards for other models, engines, or `reasoning_budget_tokens`.
+- **Opt-In Qwen4 Thinking Sampling Profile (`RuntimeConfig`, CLI, Desktop GUI):** Added `qwen4_sampling_profile: bool = False` (plus `sampling_overrides`), `--temperature`, `--qwen4-sampling-profile`, `--strata-qwen4-effort-opt-in`, and a **Qwen4 Thinking Sampling** checkbox in `SettingsDialog` (default off; preserves LAPO's default `temperature=0.15` and keeps `to_safe_dict()` unchanged unless enabled). When enabled on Qwen4, injects recommended Thinking-mode sampling defaults (`top_p=0.95`, `top_k=20`, `min_p=0.0`, `presence_penalty=0.0`, `repetition_penalty=1.0`).
+- **Qwen4 Strata Compatibility Regression Suite (`tests/test_qwen4_strata_compat.py`):** Added 8 new offline tests covering `q4_lite` version parsing, exact-model gating, cross-provider/non-Qwen4 isolation, opt-in Qwen4 sampling injection, streaming `</think>` immediately followed by code fences, `SettingsDialog` checkbox persistence/toggling, and honest `unavailable` telemetry when `/metrics` returns HTML (`195 passed`).
+- **Reproducible Qwen4 Benchmark Artifacts (`examples/qwen4-strata-benchmark/`):** Included sanitized LAPO preset JSON, raw `usage.json` ledgers, and unedited standalone Three.js HTML outputs comparing Strata `Loop (2 steps)` vs. `DFlash2` on an identical 9-phase project.
+### Changed
+- **Documentation & Release Metadata Sync:** Updated package metadata, CI wheel smoke-test assertion, SVG banner, and English/Persian READMEs to `1.4.7`, adding the full Qwen4 Strata benchmark comparison table (speed, KV cache reuse, reasoning token share, and observed GPU thermal/power draw).
+---
 ## [1.4.6] - 2026-12-08
 ### Added
 - **Optional Sampling Seed (`seed: Optional[int] = None`):** Added opt-in deterministic seed support across `RuntimeConfig`, `StrataAdapter` (omitted from API payloads unless configured; preserves explicit `0`), CLI (`--seed`), and the Desktop Settings Dialog to support reproducible tool calling on Strata 0.2.29 without imposing `seed` on other OpenAI-compatible APIs.

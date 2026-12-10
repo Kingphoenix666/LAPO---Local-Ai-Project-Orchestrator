@@ -4,7 +4,7 @@
 
 <p align="center"><strong>ارکستراتور خودکار و فازبندی‌شده برای اجرای پروژه‌های واقعی روی مدل‌های محلی سازگار با OpenAI API</strong></p>
 
-<p align="center"><a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.6"><img src="https://img.shields.io/badge/Release-v1.4.6-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-187%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#شروع-سریع"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-0F766E?style=flat-square" alt="Interface" /></a></p>
+<p align="center"><a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.7"><img src="https://img.shields.io/badge/Release-v1.4.7-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-195%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#شروع-سریع"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-0F766E?style=flat-square" alt="Interface" /></a></p>
 
 <p align="center"><a href="README.md"><strong>English</strong></a> &nbsp;|&nbsp; <strong>فارسی</strong> &nbsp;|&nbsp; <a href="CHANGELOG.md"><strong>تاریخچه تغییرات (Changelog)</strong></a></p>
 
@@ -34,6 +34,30 @@
 
 ---
 
+## تغییرات نسخه v1.4.7
+- **پشتیبانی دقیق `reasoning_effort` برای Qwen4 روی Strata `q4_lite` (`>= 0.1.77`):** تشخیص فقط‌خواندنی نسخهٔ مستقل موتور `q4_lite` از CLI استراتا و فعال‌سازی ارسال معتبر `reasoning_effort` (`low`/`medium`/`high`/`xhigh`) صرفاً برای مدل‌های Qwen4 تطبیق‌یافته روی استراتا، بدون شل کردن گاردها برای سایر مدل‌ها یا سرورهای دیگر.
+- **پروفایل اختیاری نمونه‌برداری Thinking برای Qwen4 (GUI، CLI و Config):** افزودن `qwen4_sampling_profile` (فلگ‌های `--qwen4-sampling-profile` و `--temperature` و چک‌باکس **Qwen4 Thinking Sampling** در پنجرهٔ `SettingsDialog` با پیش‌فرض خاموش) برای اعمال پارامترهای رسمی Thinking-mode (`top_p=0.95`، `top_k=20`، `min_p=0.0`، `presence_penalty=0.0`، `repetition_penalty=1.0`) بدون تغییر در پیش‌فرض `temperature=0.15` خود LAPO.
+- **تله‌متری صادقانه و تست‌های رگرسیون جدید:** حفظ گزارش صریح `unavailable` هنگام بازگشت HTML از `/metrics` در پروکسی Strata Desktop به‌همراه ۸ تست رگرسیون اختصاصی (`195 passed`).
+- **بنچمارک واقعی Qwen4 (`Loop 2-Step` در برابر `DFlash2`):** اجرای کامل و بدون خطای پروژهٔ ۹ فازی (`0` خطا، `0` Retry و بالای `94%` کش KV) همراه با فایل‌های خام خروجی در [`examples/qwen4-strata-benchmark/`](examples/qwen4-strata-benchmark/).
+---
+## بنچمارک واقعی: Qwen4 روی Strata 0.2.29 (`Loop 2-Step` در برابر `DFlash2`)
+دو اجرای کنترل‌شده و کاملاً خودکار روی یک پروژهٔ ۹ فازی ساخت اپلیکیشن تعاملی گل سه‌بعدی PBR با Three.js و اسکریپت باندلر تک‌فایل (`realistic-3d-flower.html`) روی سخت‌افزار و تنظیمات یکسان LAPO انجام شد:
+- **سخت‌افزار:** NVIDIA GeForce RTX 4070 (12 GB VRAM)، پردازنده Intel Core i5-13600K، رم 32 GB
+- **موتور و مدل:** Strata App `0.2.29` / Control `0.1.78` / Engine `q4_lite 0.1.77` (`cuda`)، مدل `qwen4-35b-a3b-gsq-rco-iq3_xxs` با کانتکست `512K`
+- **تنظیمات یکسان LAPO:** `reasoning_effort="xhigh"`، `temperature=1.0`، `seed=42`، `qwen4_sampling_profile=true`، `max_gen_tokens=65536`، `thought_watchdog_max_chars=131072` ([نمونه JSON تنظیمات](examples/qwen4-strata-benchmark/lapo_qwen4_xhigh_preset.json))
+- **نکتهٔ معماری استراتا:** در موتور `q4_lite`، دو قابلیت **Loop (2 steps)** و **Speculative Drafting (`DFlash2` / `MTP`)** هم‌زمان فعال نمی‌شوند و جایگزین یکدیگرند.
+| شاخص | Run B — `Loop (2 steps): On`، `Drafting: Off (MTP auto)` | Run C — `Drafting: DFlash2`، `Loop: Off` | مقایسه (Run C نسبت به Run B) |
+| :--- | :--- | :--- | :--- |
+| **مدت زمان کل (۹ فاز)** | **۱۲۶.۵ دقیقه** (`2h 06m 28s`) | **۸۹.۷ دقیقه** (`1h 29m 42s`) | **۳۶.۸ دقیقه سریع‌تر (`29.1%-` / `1.41x`)** |
+| **نرخ مؤثر تولید خروجی (کل مسیر)** | `~65.6 tok/s` | **`~102.2 tok/s`** | **۵۵.۹٪ سریع‌تر** |
+| **تعداد درخواست API / فراخوانی ابزار** | `236` / `306` | **`187` / `236`** | ۲۰.۸٪ درخواست کمتر |
+| **توکن خروجی (تفکر / کد و ابزار)** | `497,464` (`367,320` دقیق = `73.84%` / `130,144`) | `550,024` (`425,421` تخمینی = `77.35%` / `124,603`) | ۱۵.۸٪ تفکر بیشتر (طبیعی با خاموش شدن Loop) |
+| **نرخ استفادهٔ مجدد کش (KV Prefix Reuse)** | **95.86%** (`9.88M / 10.31M`) | **94.63%** (`7.31M / 7.72M`) | هر دو بالای ۹۴٪ |
+| **خطا / Retry / Compaction** | `0` / `0` / `0` | **`0` / `0` / `0`** | پایداری ۱۰۰٪ در هر دو اجرا |
+| **فعال‌شدن Thought Watchdog** | `0` بار | `2` بار (بازیابی سالم بدون خطا) | عملکرد ایمن در زنجیرهٔ طولانی `xhigh` |
+| **پیک دما و توان مصرفی GPU (مشاهده‌شده)** | حداکثر `~55°C` / پیک `~120W` | حداکثر `~62°C` / پیک `~150W` | پیک مصرف بالاتر در تأیید موازی DFlash2 |
+| **خروجی تک‌فایل خام** | [`run_b_loop2step/realistic-3d-flower.html`](examples/qwen4-strata-benchmark/run_b_loop2step/realistic-3d-flower.html) (`102.7 KB`، [usage.json](examples/qwen4-strata-benchmark/run_b_loop2step/usage.json)) | [`run_c_dflash2/realistic-3d-flower.html`](examples/qwen4-strata-benchmark/run_c_dflash2/realistic-3d-flower.html) (`108.5 KB`، [usage.json](examples/qwen4-strata-benchmark/run_c_dflash2/usage.json)) | Run C بدون باگ مشهود + ساخت خودکار `test_bundle.py` |
+> **صداقت بنچمارک:** هر دو فایل `.html` خروجی بدون کوچک‌ترین ویرایش دستی مستقیماً از فاز ۹ ذخیره شده‌اند تا مقایسه برای کاربران واقعی باشد. در **Run B** دکمهٔ بستن منو داخل پنل قرار گرفته (با رفرش صفحه دوباره ظاهر می‌شود) و چند قطرهٔ شبنم داخل گلبرگ/غنچه افتاده‌اند؛ اما در **Run C** مدل هر دو مورد را از فاز ۱ پیش‌بینی کرده و خروجی تمیز بدون باگ مشهود تحویل داده است.
 ## تغییرات نسخه v1.4.6
 - **سازگاری کامل و تست‌های Regression برای Strata 0.2.29:** افزودن تست‌های جامع برای تفکیک نسخهٔ مؤلفه‌ها (`app: 0.2.29`، `control: 0.1.77` و نسخهٔ مستقل هر موتور از جمله `0.1.77` با `mtp`/`dflash2` و `0.1.72` / `hotrod_qwen`)، شناسه‌های مدل Custom تا ۱۲۸ کاراکتر، پاسخ‌های دارای Code Fence بلافاصله پس از `</think>` و مسیر Fallback مربوط به `stream_options={"include_usage": True}`.
 - **پشتیبانی اختیاری از `seed` (`RuntimeConfig`، CLI `--seed` و پنجرهٔ Settings):** ارسال شرطی `seed` در payload فقط هنگام تعیین توسط کاربر (بدون تحمیل به سایر سرورهای OpenAI-compatible) در کنار `temperature=0.15` صریح جهت تکرارپذیری Tool Calling.
@@ -71,7 +95,7 @@ pip install -e .
 
 <div dir="rtl">
 
-یا فایل `.whl` آماده را مستقیماً از بخش [GitHub Releases](https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.6) دریافت و نصب کنید.
+یا فایل `.whl` آماده را مستقیماً از بخش [GitHub Releases](https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.7) دریافت و نصب کنید.
 
 ### ۲. اجرای LAPO
 
