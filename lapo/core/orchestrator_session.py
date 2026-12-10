@@ -206,7 +206,10 @@ def finalize_session_reports(orch: Any) -> Dict[str, Any]:
             )
     except Exception:
         pass
-    orch.usage_ledger.record_strata_metrics_end(end_metrics)
+    orch.usage_ledger.record_strata_metrics_end(
+        end_metrics,
+        metrics_fetch_diagnostic=getattr(orch.adapter, "last_metrics_fetch_diagnostic", None),
+    )
     assert orch.phase_manager.plan is not None
     json_path, md_path, report_obj, md_text = orch.usage_ledger.generate_final_reports(
         plan=orch.phase_manager.plan,

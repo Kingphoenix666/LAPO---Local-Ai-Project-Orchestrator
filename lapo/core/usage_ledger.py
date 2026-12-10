@@ -68,6 +68,7 @@ class UsageLedger:
             "drafts_offered": 0,
             "drafts_accepted": 0,
             "strata_metrics_start": None,
+            "strata_metrics_fetch": None,
             "strata_metrics_end": None,
             "strata_telemetry_delta": None,
             "strata_expert_tier": None,
@@ -99,6 +100,26 @@ class UsageLedger:
                 self.events.emit(EventType.LOG, msg, level="warning")
             return False
 
+    @staticmethod
+    def _sanitize_metrics_fetch_diagnostic(raw: Any) -> Optional[Dict[str, Any]]:
+        if not isinstance(raw, dict):
+            return None
+        allowed = ("status", "reason", "content_type", "http_status", "endpoint", "checked_at")
+        cleaned: Dict[str, Any] = {}
+        for k in allowed:
+            if k not in raw:
+                continue
+            v = raw.get(k)
+            if k == "http_status":
+                cleaned[k] = int(v) if isinstance(v, int) and not isinstance(v, bool) else None
+            elif v is None:
+                cleaned[k] = None
+            else:
+                s = str(v).strip()
+                if k == "endpoint":
+                    s = s.split("?", 1)[0]
+                cleaned[k] = s[:128] if s else None
+        return cleaned or None
     def mark_started(
         self,
         detected_ctx: Optional[int] = None,
@@ -106,6 +127,7 @@ class UsageLedger:
         strata_metrics_snapshot: Optional[Dict[str, Any]] = None,
         component_versions: Optional[Dict[str, Optional[str]]] = None,
         runtime_capabilities: Optional[Dict[str, Any]] = None,
+        metrics_fetch_diagnostic: Optional[Dict[str, Any]] = None,
     ) -> None:
         if not self.data.get("started_at"):
             self.data["started_at"] = utc_now_iso()
@@ -121,6 +143,9 @@ class UsageLedger:
             self.data["component_versions"] = dict(component_versions)
         if isinstance(runtime_capabilities, dict) and runtime_capabilities:
             self.data["runtime_capabilities"] = dict(runtime_capabilities)
+        clean_diag = self._sanitize_metrics_fetch_diagnostic(metrics_fetch_diagnostic)
+        if clean_diag is not None:
+            self.data["strata_metrics_fetch"] = clean_diag
         if isinstance(strata_metrics_snapshot, dict) and self.data.get("strata_metrics_start") is None:
             norm_start = normalize_strata_metrics(strata_metrics_snapshot)
             totals = norm_start.get("totals") if isinstance(norm_start, dict) else None
@@ -478,8 +503,17 @@ class UsageLedger:
             entries.append(entry)
         self.save()
         return entry
-    def record_strata_metrics_end(self, strata_metrics_snapshot: Optional[Dict[str, Any]]) -> None:
+    def record_strata_metrics_end(
+        self,
+        strata_metrics_snapshot: Optional[Dict[str, Any]],
+        metrics_fetch_diagnostic: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        clean_diag = self._sanitize_metrics_fetch_diagnostic(metrics_fetch_diagnostic)
+        if clean_diag is not None:
+            self.data["strata_metrics_fetch"] = clean_diag
         if not isinstance(strata_metrics_snapshot, dict):
+            if clean_diag is not None:
+                self.save()
             return
         norm_end = normalize_strata_metrics(strata_metrics_snapshot)
         if norm_end is not None:
@@ -680,9 +714,24 @@ class UsageLedger:
             availability = "complete"
         else:
             availability = "partial"
+        metrics_fetch = self._sanitize_metrics_fetch_diagnostic(self.data.get("strata_metrics_fetch"))
         observations: List[str] = []
         if not has_any:
-            observations.append("Engine `/metrics` telemetry was unavailable during this session (not zero usage).")
+            if isinstance(metrics_fetch, dict) and metrics_fetch.get("reason"):
+                reason = metrics_fetch.get("reason")
+                ct = metrics_fetch.get("content_type")
+                st = metrics_fetch.get("http_status")
+                extra = []
+                if ct:
+                    extra.append(f"content_type={ct}")
+                if st is not None:
+                    extra.append(f"http_status={st}")
+                detail = f" ({', '.join(extra)})" if extra else ""
+                observations.append(
+                    f"Engine `/metrics` telemetry was unavailable during this session (reason: {reason}{detail}; missing does not imply zero usage)."
+                )
+            else:
+                observations.append("Engine `/metrics` telemetry was unavailable during this session (not zero usage).")
         else:
             if not has_hw:
                 observations.append("Hardware telemetry was unavailable from `/metrics` (missing does not imply zero usage).")
@@ -714,6 +763,7 @@ class UsageLedger:
         return {
             "telemetry_source": "strata_metrics" if has_any else "unavailable",
             "availability": availability,
+            "metrics_fetch": metrics_fetch,
             "epoch_status": epoch_status,
             "engine_family": eng_norm.get("engine_family") or caps.get("engine_family") or "unknown",
             "engine_version": self.data.get("engine_version") or eng_norm.get("engine_version"),

@@ -302,6 +302,16 @@ def _extract_explicit_cap_flag(
                 if pset:
                     return False
     return None
+CONFIRMED_UNSUPPORTED_METRICS_REASONS = (
+    "http_404_unsupported",
+    "http_405_unsupported",
+    "http_501_unsupported",
+)
+def is_confirmed_metrics_unsupported(diag: Optional[Dict[str, Any]]) -> bool:
+    """True only when `/metrics` returned an authoritative non-HTML 404/405/501 rejection."""
+    if not isinstance(diag, dict):
+        return False
+    return str(diag.get("reason") or "").strip().lower() in CONFIRMED_UNSUPPORTED_METRICS_REASONS
 def inspect_runtime_capabilities(
     *,
     model_id: str,
@@ -318,6 +328,7 @@ def inspect_runtime_capabilities(
     installed_model_obj: Optional[Dict[str, Any]] = None,
     engine_version: Optional[str] = None,
     local_model_config: Optional[Dict[str, Any]] = None,
+    metrics_fetch_diagnostic: Optional[Dict[str, Any]] = None,
 ) -> Tuple[RuntimeCapabilities, bool, Optional[str]]:
     """
     Build normalized tri-state `RuntimeCapabilities`, plus `(api_ready, api_unavailable_reason)`.
@@ -492,7 +503,8 @@ def inspect_runtime_capabilities(
             if isinstance(slots, list) and len(slots) > 1:
                 rc.set_capability("batch", CAPABILITY_SUPPORTED, "/metrics.live.slots")
     elif metrics_checked:
-        rc.set_capability("metrics_json", CAPABILITY_UNSUPPORTED, "/metrics")
+        if is_confirmed_metrics_unsupported(metrics_fetch_diagnostic):
+            rc.set_capability("metrics_json", CAPABILITY_UNSUPPORTED, "/metrics")
     # Compact observed runtime state summary (not raw secrets)
     obs: Dict[str, Any] = {}
     if isinstance(metrics, dict) and isinstance(metrics.get("engine"), dict):

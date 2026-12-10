@@ -8,6 +8,7 @@ import os
 import re
 import socket
 import sys
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -67,14 +68,23 @@ def normalize_sampling_overrides(raw: Any) -> Optional[Dict[str, Any]]:
         if isinstance(v, bool):
             raise ValueError(f"sampling_overrides['{key}'] cannot be bool.")
         if key == "top_k":
-            if isinstance(v, float) and not v.is_integer():
-                raise ValueError("sampling_overrides['top_k'] must be an integer >= 0.")
-            iv = int(v)
+            if isinstance(v, float):
+                if not math.isfinite(v) or not v.is_integer():
+                    raise ValueError("sampling_overrides['top_k'] must be a finite integer >= 0.")
+            try:
+                iv = int(v)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("sampling_overrides['top_k'] must be a finite integer >= 0.") from exc
             if iv < 0:
                 raise ValueError("sampling_overrides['top_k'] must be >= 0.")
             cleaned[key] = iv
         else:
-            fv = float(v)
+            try:
+                fv = float(v)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"sampling_overrides['{key}'] must be a finite number.") from exc
+            if not math.isfinite(fv):
+                raise ValueError(f"sampling_overrides['{key}'] must be finite (NaN/Infinity not allowed).")
             if key == "top_p" and not (0.0 < fv <= 1.0):
                 raise ValueError("sampling_overrides['top_p'] must be in (0.0, 1.0].")
             if key == "min_p" and not (0.0 <= fv <= 1.0):

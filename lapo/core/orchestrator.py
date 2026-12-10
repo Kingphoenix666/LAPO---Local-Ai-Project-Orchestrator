@@ -537,6 +537,7 @@ class ProjectOrchestrator:
             strata_metrics_snapshot=start_metrics,
             component_versions=getattr(inspection, "component_versions", None),
             runtime_capabilities=caps_dict,
+            metrics_fetch_diagnostic=getattr(self.adapter, "last_metrics_fetch_diagnostic", None),
         )
         vis_cap = getattr(inspection, "vision_capability", VISION_UNKNOWN)
         vis_src = getattr(inspection, "vision_source", None) or "unknown"

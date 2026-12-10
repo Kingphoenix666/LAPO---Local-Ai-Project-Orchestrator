@@ -126,7 +126,7 @@ class TestQwen4StrataCompat(unittest.TestCase):
             )
             self.assertEqual(insp.capabilities.get_capability("reasoning_budget"), CAPABILITY_UNKNOWN)
             self.assertEqual(insp.capabilities.get_capability("vision"), CAPABILITY_UNSUPPORTED)
-            self.assertEqual(insp.capabilities.get_capability("metrics_json"), CAPABILITY_UNSUPPORTED)
+            self.assertEqual(insp.capabilities.get_capability("metrics_json"), CAPABILITY_UNKNOWN)
             with patch("lapo.adapters.strata_adapter.requests.post", side_effect=fake_post):
                 adapter.chat_completion(
                     [{"role": "user", "content": "hi"}],

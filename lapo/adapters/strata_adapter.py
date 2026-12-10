@@ -16,6 +16,7 @@ import subprocess
 import threading
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote, urlparse
 
@@ -303,7 +304,38 @@ class StrataAdapter:
             headers["Authorization"] = f"Bearer {self.config.api_key}"
         return headers
 
+    @staticmethod
+    def _normalize_media_type(raw_ct: Any) -> Optional[str]:
+        if not raw_ct:
+            return None
+        mt = str(raw_ct).split(";", 1)[0].strip().lower()
+        return mt[:64] if mt else None
+    @staticmethod
+    def _looks_like_html(media_type: Optional[str], text_sample: str) -> bool:
+        if media_type in ("text/html", "application/xhtml+xml"):
+            return True
+        head = (text_sample or "").lstrip().lower()
+        return head.startswith(("<!doctype", "<html", "<head", "<body", "<script", "<title", "<meta"))
+    @staticmethod
+    def _make_fetch_diag(
+        *,
+        status: str,
+        reason: str,
+        content_type: Optional[str],
+        http_status: Optional[int],
+        endpoint: str,
+    ) -> Dict[str, Any]:
+        return {
+            "status": status,
+            "reason": reason,
+            "content_type": content_type,
+            "http_status": http_status,
+            "endpoint": endpoint,
+            "checked_at": datetime.now(timezone.utc).isoformat(),
+        }
     def _safe_get_json(self, url: str, timeout: float = 8.0) -> Optional[Any]:
+        endpoint = urlparse(url).path or "/"
+        self._last_http_json_diag = None
         try:
             hdrs = {**self._headers, "Accept": "application/json"}
             resp = requests.get(
@@ -312,12 +344,112 @@ class StrataAdapter:
                 proxies=self._proxies,
                 timeout=timeout,
             )
-            if resp.status_code == 200 and resp.content:
-                text = resp.content.decode("utf-8", errors="replace").strip()
+            status_code = getattr(resp, "status_code", None)
+            resp_headers = getattr(resp, "headers", None) or {}
+            raw_ct = resp_headers.get("Content-Type") or resp_headers.get("content-type") if hasattr(resp_headers, "get") else None
+            media_type = self._normalize_media_type(raw_ct)
+            raw_content = getattr(resp, "content", b"") or b""
+            if isinstance(raw_content, bytes):
+                text = raw_content.decode("utf-8", errors="replace").strip()
+            else:
+                text = str(raw_content).strip()
+            is_html = self._looks_like_html(media_type, text[:256])
+            if status_code == 200:
+                if not text:
+                    self._last_http_json_diag = self._make_fetch_diag(
+                        status="unavailable",
+                        reason="empty_response",
+                        content_type=media_type,
+                        http_status=200,
+                        endpoint=endpoint,
+                    )
+                    return None
+                if is_html:
+                    self._last_http_json_diag = self._make_fetch_diag(
+                        status="unavailable",
+                        reason="html_proxy_response",
+                        content_type=media_type or "text/html",
+                        http_status=200,
+                        endpoint=endpoint,
+                    )
+                    return None
                 if text.startswith("{") or text.startswith("["):
-                    return json.loads(text)
+                    try:
+                        parsed = json.loads(text)
+                        self._last_http_json_diag = self._make_fetch_diag(
+                            status="available",
+                            reason="ok",
+                            content_type=media_type or "application/json",
+                            http_status=200,
+                            endpoint=endpoint,
+                        )
+                        return parsed
+                    except json.JSONDecodeError:
+                        self._last_http_json_diag = self._make_fetch_diag(
+                            status="unavailable",
+                            reason="invalid_json",
+                            content_type=media_type,
+                            http_status=200,
+                            endpoint=endpoint,
+                        )
+                        return None
+                self._last_http_json_diag = self._make_fetch_diag(
+                    status="unavailable",
+                    reason="non_json_response",
+                    content_type=media_type,
+                    http_status=200,
+                    endpoint=endpoint,
+                )
+                return None
+            if is_html:
+                self._last_http_json_diag = self._make_fetch_diag(
+                    status="unavailable",
+                    reason="html_proxy_response",
+                    content_type=media_type or "text/html",
+                    http_status=int(status_code) if isinstance(status_code, int) else None,
+                    endpoint=endpoint,
+                )
+                return None
+            if status_code in (404, 405, 501):
+                self._last_http_json_diag = self._make_fetch_diag(
+                    status="unavailable",
+                    reason=f"http_{status_code}_unsupported",
+                    content_type=media_type,
+                    http_status=int(status_code),
+                    endpoint=endpoint,
+                )
+                return None
+            self._last_http_json_diag = self._make_fetch_diag(
+                status="unavailable",
+                reason=f"http_{status_code}" if isinstance(status_code, int) else "http_error",
+                content_type=media_type,
+                http_status=int(status_code) if isinstance(status_code, int) else None,
+                endpoint=endpoint,
+            )
+        except requests.Timeout:
+            self._last_http_json_diag = self._make_fetch_diag(
+                status="unavailable",
+                reason="timeout",
+                content_type=None,
+                http_status=None,
+                endpoint=endpoint,
+            )
+        except requests.RequestException:
+            self._last_http_json_diag = self._make_fetch_diag(
+                status="unavailable",
+                reason="connection_error",
+                content_type=None,
+                http_status=None,
+                endpoint=endpoint,
+            )
         except Exception:
-            pass
+            self._last_http_json_diag = self._make_fetch_diag(
+                status="unavailable",
+                reason="fetch_error",
+                content_type=None,
+                http_status=None,
+                endpoint=endpoint,
+            )
         return None
 
     # ------------------------------------------------------------------
@@ -838,9 +970,13 @@ class StrataAdapter:
                 component_versions["engine_build"] = str(status_obj.get("engine_build"))
         metrics_checked = False
         raw_metrics: Optional[Dict[str, Any]] = None
+        metrics_fetch_diag: Optional[Dict[str, Any]] = None
         if reachable and getattr(self.config, "strata_telemetry_enabled", True):
             metrics_checked = True
             raw_metrics = self.fetch_strata_metrics()
+            metrics_fetch_diag = getattr(self, "last_metrics_fetch_diagnostic", None)
+            if isinstance(metrics_fetch_diag, dict):
+                metadata["strata_metrics_fetch"] = dict(metrics_fetch_diag)
             if raw_metrics is not None:
                 norm_m = normalize_strata_metrics(raw_metrics)
                 self.last_normalized_metrics = norm_m
@@ -891,6 +1027,7 @@ class StrataAdapter:
             installed_model_obj=installed_model_obj,
             engine_version=engine_version,
             local_model_config=local_model_cfg,
+            metrics_fetch_diagnostic=metrics_fetch_diag,
         )
         self.capabilities = caps
         metadata["runtime_capabilities"] = caps.to_dict()
@@ -963,9 +1100,49 @@ class StrataAdapter:
 
     def fetch_strata_metrics(self) -> Optional[Dict[str, Any]]:
         if not getattr(self.config, "strata_telemetry_enabled", True):
+            self.last_metrics_fetch_diagnostic = self._make_fetch_diag(
+                status="unavailable",
+                reason="disabled",
+                content_type=None,
+                http_status=None,
+                endpoint="/metrics",
+            )
             return None
+        self._last_http_json_diag = None
         data = self._safe_get_json(f"{self.config.server_url}/metrics", timeout=6.0)
-        return data if isinstance(data, dict) else None
+        diag = getattr(self, "_last_http_json_diag", None)
+        if isinstance(data, dict):
+            if isinstance(diag, dict):
+                self.last_metrics_fetch_diagnostic = {**diag, "endpoint": "/metrics"}
+            else:
+                self.last_metrics_fetch_diagnostic = self._make_fetch_diag(
+                    status="available",
+                    reason="ok",
+                    content_type="application/json",
+                    http_status=200,
+                    endpoint="/metrics",
+                )
+            return data
+        if data is not None:
+            self.last_metrics_fetch_diagnostic = self._make_fetch_diag(
+                status="unavailable",
+                reason="invalid_json",
+                content_type=diag.get("content_type") if isinstance(diag, dict) else None,
+                http_status=diag.get("http_status") if isinstance(diag, dict) else None,
+                endpoint="/metrics",
+            )
+            return None
+        if isinstance(diag, dict):
+            self.last_metrics_fetch_diagnostic = {**diag, "endpoint": "/metrics"}
+        else:
+            self.last_metrics_fetch_diagnostic = self._make_fetch_diag(
+                status="unavailable",
+                reason="unavailable",
+                content_type=None,
+                http_status=None,
+                endpoint="/metrics",
+            )
+        return None
     def fetch_normalized_metrics(self) -> Optional[Dict[str, Any]]:
         """Fetch and normalize `/metrics` JSON defensively (never fails the run)."""
         raw = self.fetch_strata_metrics()
@@ -1254,10 +1431,15 @@ class StrataAdapter:
             self.capabilities.provider in ("strata", "strata_hotrod")
             and self.capabilities.engine_family == "qwen4"
         )
-    def _resolve_qwen4_sampling_payload(self) -> Tuple[Dict[str, Any], Optional[str]]:
+    def _resolve_qwen4_sampling_payload(
+        self,
+        effective_reasoning_effort: Optional[str] = None,
+    ) -> Tuple[Dict[str, Any], Optional[str]]:
         """
         Resolve opt-in Qwen4 Thinking-mode sampling overrides strictly scoped to verified Strata Qwen4 runtimes.
         Never mutates global temperature or sends extra keys to non-Qwen4 / non-Strata providers.
+        When `effective_reasoning_effort == 'none'`, built-in Thinking-mode defaults are skipped while explicit
+        user-provided `sampling_overrides` remain preserved.
         """
         use_profile = bool(getattr(self.config, "qwen4_sampling_profile", False))
         explicit_overrides = normalize_sampling_overrides(getattr(self.config, "sampling_overrides", None))
@@ -1268,11 +1450,15 @@ class StrataAdapter:
                 f"provider={self.capabilities.provider}, engine_family={self.capabilities.engine_family}"
             )
         merged: Dict[str, Any] = {}
+        skip_reason: Optional[str] = None
         if use_profile:
-            merged.update(QWEN4_THINKING_SAMPLING_DEFAULTS)
+            if effective_reasoning_effort == "none":
+                skip_reason = "thinking_disabled_none"
+            else:
+                merged.update(QWEN4_THINKING_SAMPLING_DEFAULTS)
         if explicit_overrides:
             merged.update(explicit_overrides)
-        return merged, None
+        return merged, skip_reason
     def chat_completion(
         self,
         messages: List[Dict[str, Any]],
@@ -1287,6 +1473,17 @@ class StrataAdapter:
     ) -> ChatCompletionResult:
         req_reasoning_effort = normalize_reasoning_effort(reasoning_effort)
         req_reasoning_budget = normalize_reasoning_budget_tokens(reasoning_budget_tokens)
+        if (
+            req_reasoning_effort is not None
+            and req_reasoning_budget is not None
+            and self._is_verified_strata_qwen4_runtime()
+        ):
+            raise ValueError(
+                f"Incompatible Qwen4 reasoning configuration for model '{self.config.model_name or 'active'}': "
+                f"both reasoning_effort={req_reasoning_effort!r} and reasoning_budget_tokens={req_reasoning_budget!r} "
+                "are effectively set. Qwen4 does not allow combining reasoning_effort with a reasoning token budget; "
+                "clear one setting (set reasoning_effort to 'inherit'/None or reasoning_budget_tokens to None) in global or phase settings."
+            )
         send_reasoning_effort: Optional[str] = None
         send_reasoning_budget: Optional[int] = None
         if req_reasoning_effort is not None:
@@ -1324,8 +1521,18 @@ class StrataAdapter:
                     data={"field": "reasoning_budget_tokens", "capability": bud_cap},
                     level="warning",
                 )
-        qwen4_sampling_payload, sampling_skip_reason = self._resolve_qwen4_sampling_payload()
-        if sampling_skip_reason is not None:
+        qwen4_sampling_payload, sampling_skip_reason = self._resolve_qwen4_sampling_payload(
+            effective_reasoning_effort=req_reasoning_effort
+        )
+        if sampling_skip_reason == "thinking_disabled_none":
+            self.events.emit(
+                EventType.LOG,
+                f"[ADAPTER] Skipping automatic Qwen4 Thinking sampling defaults for model "
+                f"'{self.config.model_name or 'active'}' because effective reasoning_effort='none' explicitly disables thinking.",
+                data={"field": "qwen4_sampling_profile", "reason": sampling_skip_reason},
+                level="info",
+            )
+        elif sampling_skip_reason is not None:
             self.events.emit(
                 EventType.LOG,
                 f"[ADAPTER] Omitting Qwen4-scoped sampling overrides for model "

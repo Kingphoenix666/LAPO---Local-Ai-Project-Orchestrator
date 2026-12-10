@@ -2,6 +2,28 @@
 All notable changes to **LAPO (Local AI Project Orchestrator)** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ---
+## [1.4.8] - 2026-12-10
+### Added
+- **Qwen4 Reasoning & Sampling Hardening (`lapo/adapters/strata_adapter.py`, `lapo/config.py`, `lapo/ui/settings_dialog.py`):**
+  - Rejects incompatible combinations of effective `reasoning_effort` and `reasoning_budget_tokens` on verified Strata Qwen4 runtimes with an actionable `ValueError` before making any HTTP call (preserving unrelated providers' behavior and keeping `reasoning_budget` capability-gated).
+  - Automatically skips built-in Qwen4 **Thinking-mode** sampling defaults when effective `reasoning_effort="none"` explicitly disables thinking, logging the skip while preserving explicit user `sampling_overrides`.
+  - Tightens `normalize_sampling_overrides` to reject non-finite floats (`NaN`, `+Infinity`, `-Infinity`), booleans, and invalid numeric types with key-specific error messages.
+  - Adds concise Settings Dialog help text clarifying Qwen4 Thinking Sampling scope, temperature neutrality (`0.15`), and `reasoning_effort=none` behavior.
+- **Accurate `/metrics` Diagnostics & Capability Separation (`lapo/adapters/strata_adapter.py`, `lapo/adapters/strata_capabilities.py`, `lapo/core/usage_ledger.py`):**
+  - Separates telemetry availability from endpoint capability: Strata Desktop HTML proxy responses, empty bodies, invalid JSON, Prometheus text, timeouts, and connection failures keep `metrics_json="unknown"` instead of marking it `unsupported`, reserving `unsupported` for confirmed non-HTML HTTP `404`/`405`/`501` responses.
+  - Persists a sanitized additive `strata_metrics_fetch` diagnostic record (`status`, `reason`, `content_type`, `http_status`, `endpoint`, `checked_at`) in `usage.json` and final reports without storing HTML bodies, headers, query secrets, or raw URLs.
+- **Standalone Read-Only Benchmark Evidence Capture (`lapo/benchmark_capture.py`):** Optional stdlib-only CLI (`python -m lapo.benchmark_capture`) for multi-GPU `nvidia-smi` interval sampling (explicitly reporting sampled maxima/averages), read-only Strata CLI metadata capture (`shell=False`, no path/secret leaks), SHA-256 artifact hashing, strict separation of `operator_declared_mode` vs. `observed_runtime_mode`, and allowlisted `usage.json` joining.
+- **Deterministic Benchmark Artifact Validator (`lapo/benchmark_artifacts.py`):** Read-only validator (`python -m lapo.benchmark_artifacts validate`) checking `usage.json` schema/phase completion, HTML shell, JSON `importmap`, inline ES module presence, external CDN vs. local references, SHA-256 hashes, optional syntax-only `node --check`, and explicit separation of `missing_evidence` vs. `checks_failed`. Added this validator to Phase 9 `verification_commands` in the Qwen4 benchmark preset.
+- **Focused v1.4.8 Regression Suites (`tests/test_v148_*.py`):** Added 25 new offline tests across `test_v148_qwen4_reasoning_policy.py`, `test_v148_metrics_diagnostics.py`, `test_v148_benchmark_evidence.py`, and `test_v148_benchmark_artifacts.py` (`220 passed` locally).
+### Changed
+- **Benchmark Methodology & Documentation Accuracy (`README.md`, `README.fa.md`):** Preserved historical v1.4.7 `usage.json` and HTML artifacts untouched; labeled existing runs as `N=1` operator-declared configurations, clarified `completion_tokens / elapsed_seconds` end-to-end throughput, removed unlogged GPU temperature/power figures and uncited `test_bundle.py` claims from the historical table, and disclosed external `unpkg.com` Three.js CDN imports.
+### Verification & Evidence Classification
+- **Automated Offline Tests:** `220 passed` locally on Windows (Python 3.11) + isolated wheel build/install smoke test (`1.4.8`).
+- **Platform CI Matrix:** Passed 7/7 checks on GitHub Actions PR #1 (Ubuntu & Windows on Python 3.10, 3.11, and 3.12 + isolated `package-smoke` wheel install check for `1.4.8`).
+- **Live Strata Validation:** Historical v1.4.7 runs validated Strata `q4_lite 0.1.77` end-to-end execution with `reasoning_effort="xhigh"`; v1.4.8 wire checks for `none`/`low`/`medium`/`high` and effort+budget rejection were verified via offline unit tests (not re-run against a live Strata server in this release).
+- **Hardware Benchmark Evidence:** Historical v1.4.7 `usage.json` files contain no machine-captured GPU telemetry (`system_hardware_snapshot: null`); future runs can attach audited samples via `python -m lapo.benchmark_capture`.
+- **Browser / WebGL Validation:** `lapo.benchmark_artifacts validate --check-js-syntax` confirmed valid HTML/importmap structure and `node --check` JS syntax on both archived HTML deliverables; automated headless browser/WebGL runtime testing is not part of the Python test suite.
+---
 ## [1.4.7] - 2026-12-10
 ### Added
 - **Narrow Strata `q4_lite` (`>= 0.1.77`) Qwen4 `reasoning_effort` Compatibility (`lapo/adapters/strata_capabilities.py`, `lapo/adapters/strata_adapter.py`):** Added read-only Strata CLI engine-family version inspection (`q4_lite`) and exact-model Qwen4 capability gating so `reasoning_effort` (`none`..`xhigh`) is sent cleanly to Strata Qwen4 `q4_lite >= 0.1.77` (plus an explicit `strata_qwen4_effort_opt_in` escape hatch for unverified versions) without relaxing guards for other models, engines, or `reasoning_budget_tokens`.
