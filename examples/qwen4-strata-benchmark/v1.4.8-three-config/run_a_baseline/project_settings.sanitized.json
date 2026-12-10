@@ -1,0 +1,16 @@
+{
+  "_note": "Sanitized allowlisted control settings extracted from .orchestrator/project_settings.json (local paths, API URLs/keys, and proxy addresses omitted).",
+  "controls": {
+    "model_name": "qwen4-35b-a3b-gsq-rco-iq3_xxs",
+    "context_setting": "auto",
+    "max_gen_tokens": 65536,
+    "temperature": 1.0,
+    "seed": 42,
+    "reasoning_effort": "xhigh",
+    "reasoning_budget_tokens": null,
+    "qwen4_sampling_profile": true,
+    "tool_protocol": "auto",
+    "thought_watchdog_enabled": true,
+    "thought_watchdog_max_chars": 131072
+  }
+}
