@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.0",
+  "computed_at": "2026-12-10T18:37:55.456959+00:00",
+  "artifacts": [
+    {
+      "file": "realistic-3d-flower.html",
+      "status": "ok",
+      "size_bytes": 115873,
+      "sha256": "a3ae87fb3a95abae5e44483bbc8526e0c296ac566912e972311653680bbe07f7"
+    }
+  ]
+}
