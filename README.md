@@ -42,8 +42,37 @@ Instead of letting a local model overwrite large files, drift out of context, or
 - **Opt-In Qwen4 Thinking Sampling Profile (GUI, CLI & Config):** Adds `qwen4_sampling_profile` (`--qwen4-sampling-profile`, `--temperature`, and the **Qwen4 Thinking Sampling** checkbox in `SettingsDialog`, off by default) to apply Qwen4 Thinking-mode sampling (`top_p=0.95`, `top_k=20`, `min_p=0.0`, `presence_penalty=0.0`, `repetition_penalty=1.0`) only when requested, while keeping LAPO's default `temperature=0.15` intact.
 - **Archived Qwen4 Benchmark Deliverables:** Preserves raw historical `usage.json` ledgers and unedited Three.js HTML outputs under [`examples/qwen4-strata-benchmark/`](examples/qwen4-strata-benchmark/).
 ---
-## Controlled Three-Configuration Benchmark (`v1.4.8`, `N=1` per Config): Qwen4 on Strata 0.2.29
-A three-run controlled series was executed on **LAPO v1.4.8** with verified identical LAPO settings (`temperature=1.0`, `seed=42`, `reasoning_effort="xhigh"`, `qwen4_sampling_profile=true`, `512K` context — archived in sanitized `project_settings.sanitized.json` files) and Strata runtime (`0.2.29` / `q4_lite 0.1.77`, CUDA) on `qwen4-35b-a3b-gsq-rco-iq3_xxs`. Full methodology, per-phase timings, Git-verified LF SHA-256 checksums, and limitations are published in **[`examples/qwen4-strata-benchmark/v1.4.8-three-config/REPORT.md`](examples/qwen4-strata-benchmark/v1.4.8-three-config/REPORT.md)**.
+## LAPO End-to-End Orchestration Benchmark (`v1.4.8`) — Qwen4 + Strata
+> **Not a standalone model benchmark.** This evaluation tests how **LAPO** turns a local LLM (`qwen4-35b-a3b-gsq-rco-iq3_xxs` on Strata `0.2.29` / `q4_lite 0.1.77`, CUDA) into a supervised, multi-phase engineering orchestrator capable of driving a realistic 9-phase software project (an interactive Three.js PBR 3D flower app + single-file PowerShell bundler) from blueprint to verified deliverable.
+### What This Benchmark Demonstrates About LAPO
+Across three independent, unattended 9-phase runs with identical verified LAPO settings (`temperature=1.0`, `seed=42`, `reasoning_effort="xhigh"`, `qwen4_sampling_profile=true`, `512K` context — archived in sanitized [`project_settings.sanitized.json`](examples/qwen4-strata-benchmark/v1.4.8-three-config/run_a_baseline/project_settings.sanitized.json) files):
+| Orchestration Dimension | Recorded Result (Runs A + B + C) | What It Shows |
+| :--- | :--- | :--- |
+| **Multi-Phase Execution** | **`27 / 27` phases completed** | All 3 independent runs completed every phase from `ARCHITECTURE.md` through `bundle.ps1` |
+| **Tool & Turn Coordination** | **`581` model requests · `752` tool calls** | Long-horizon tool execution, file writes, and verification loops tracked end-to-end by LAPO |
+| **Session Stability** | **`0` errors · `0` retries · `0` full compactions** | Zero recorded session failures or emergency context-reset compactions across all 3 runs |
+| **Append-Only History Hygiene** | **`3,995,686` history characters compacted** | Continuous turn-by-turn history sanitization (`1,219,089` / `1,463,235` / `1,313,362` **characters**, not tokens; separate from `compaction_count=0`) |
+| **Runtime Safeguards** | **`5` Thought Watchdog interventions (`2` / `3` / `0`)** | Runaway reasoning loops interrupted cleanly while every run still completed all 9 phases |
+| **Auditability & Artifacts** | **3 archived `usage.json` + 3 HTML outputs** | Per-phase timing logs, sanitized settings, and independently verifiable Git-LF `SHA-256` checksums |
+#### Why Append-Only History Hygiene Matters
+LAPO does not simply forward raw chat transcripts back to the model. On each turn (`sanitize_assistant_message_with_metrics`), LAPO:
+- Strips historical `<think>` / reasoning blocks from earlier assistant turns stored in conversation history.
+- Replaces bulky `write_file` payloads in conversation history with lightweight status receipts and symbol summaries while leaving the real workspace files on disk completely intact.
+- Preserves earlier history prefixes in an **append-only** layout, keeping Strata's Conversation / KV Prefix Cache reuse high (`93.99%`–`95.57%`) without triggering full context compaction (`compaction_count = 0`).
+*(Note: `3,995,686` measures **characters** trimmed or condensed from conversation history, not saved tokens; `compaction_count = 0` tracks full emergency history compactions and is a distinct counter.)*
+#### Attribution Boundary: What Belongs to LAPO vs. the Full Stack
+| Metric / Outcome | Primary Driver |
+| :--- | :--- |
+| **Phase progression, state tracking, audit logs & artifact accounting** | **LAPO** |
+| **Append-Only History Hygiene & Thought Watchdog safeguards** | **LAPO** |
+| **Tool call sequences, edits & verification iterations** | **LAPO + Model** |
+| **KV / Prompt Prefix Cache Reuse (`93.99%`–`95.57%`)** | **Primarily Strata + LAPO's append-only history structure** |
+| **End-to-end completion throughput (`tok/s`)** | **Model + Strata + settings + full execution loop** |
+| **Generated code & 3D visual fidelity** | **Model + prompts + inference engine + orchestration workflow** |
+> **System Scope Disclosure:** These results demonstrate the combined **LAPO + Qwen4 + Strata** system on this workload; they do not isolate LAPO's causal performance contribution from the underlying model or inference engine.
+---
+### Performance Configuration Comparison (`A / B / C`, `N=1` per Config)
+Full methodology, per-phase wall-clock breakdown, Git-verified LF `SHA-256` checksums, manual browser review notes, and limitations are documented in **[`examples/qwen4-strata-benchmark/v1.4.8-three-config/REPORT.md`](examples/qwen4-strata-benchmark/v1.4.8-three-config/REPORT.md)**.
 | Metric | Run A — Operator-Intended Baseline (`Loop: Off*`, `Drafting: Auto / MTP Auto`) | Run B — Operator-Intended Loop (`Loop: 2 Steps On`, `Drafting: Off / MTP Auto`) | Run C — Operator-Intended DFlash2 (`Loop: Off`, `Drafting: DFlash2`) |
 | :--- | :--- | :--- | :--- |
 | **Total Wall-Clock Runtime (9 Phases)** | `105.97 min` (`6,358.41 s`) | `214.27 min` (`12,855.91 s`) | `97.25 min` (`5,834.86 s`) |
@@ -51,13 +80,14 @@ A three-run controlled series was executed on **LAPO v1.4.8** with verified iden
 | **Completion Tokens (Reasoning)** | `375,216` (`278,060` est. = `74.11%`) | `466,494` (`356,857` est. = `76.50%`) | `430,221` (`294,764` exact = `68.51%`) |
 | **Requests / Tool Calls** | `153` / `192` | `209` / `265` | `219` / `295` |
 | **Prompt KV Prefix Reuse** | `93.99%` (`5,828,112 / 6,200,692`) | `95.49%` (`7,213,896 / 7,554,294`) | `95.57%` (`8,244,450 / 8,626,979`) |
+| **History Chars Compacted (Hygiene)** | `1,219,089` | `1,463,235` | `1,313,362` |
 | **Errors / Retries / Compactions / Watchdog** | `0` / `0` / `0` / `2` | `0` / `0` / `0` / `3` | `0` / `0` / `0` / `0` |
 | **GPU & Engine `/metrics` Telemetry** | `unavailable` | `unavailable` | `unavailable` |
 | **Archived Deliverables (Git LF)** | [HTML](examples/qwen4-strata-benchmark/v1.4.8-three-config/run_a_baseline/realistic-3d-flower.html) (`97.86 KB`) · [usage.json](examples/qwen4-strata-benchmark/v1.4.8-three-config/run_a_baseline/usage.json) · [settings](examples/qwen4-strata-benchmark/v1.4.8-three-config/run_a_baseline/project_settings.sanitized.json) | [HTML](examples/qwen4-strata-benchmark/v1.4.8-three-config/run_b_loop2step/realistic-3d-flower.html) (`105.35 KB`) · [usage.json](examples/qwen4-strata-benchmark/v1.4.8-three-config/run_b_loop2step/usage.json) · [settings](examples/qwen4-strata-benchmark/v1.4.8-three-config/run_b_loop2step/project_settings.sanitized.json) | [HTML](examples/qwen4-strata-benchmark/v1.4.8-three-config/run_c_dflash2/realistic-3d-flower.html) (`113.16 KB`) · [usage.json](examples/qwen4-strata-benchmark/v1.4.8-three-config/run_c_dflash2/usage.json) · [settings](examples/qwen4-strata-benchmark/v1.4.8-three-config/run_c_dflash2/project_settings.sanitized.json) |
-- **A vs. B (Operator-intended Loop comparison):** Under the operator-intended Loop configuration, end-to-end throughput was `-38.51%` lower (`59.01 -> 36.29 tok/s`) and wall-clock runtime `+102.19%` longer (`2.02x`), compounded by `+24.33%` more completion tokens and `+38.02%` more tool calls. *(Subject to Run A Loop caveat below.)*
+- **A vs. B (Operator-intended Loop comparison):** Under the operator-intended Loop configuration, end-to-end throughput was `-38.51%` lower (`59.01 -> 36.29 tok/s`) and wall-clock runtime `+102.19%` longer (`2.02x`), alongside `+24.33%` more completion tokens and `+38.02%` more tool calls. *(Subject to Run A Loop caveat below.)*
 - **A vs. C (Operator-intended DFlash2 comparison):** Under the operator-intended DFlash2 configuration, end-to-end throughput was `+24.95%` higher (`59.01 -> 73.73 tok/s`, `1.25x`) and wall-clock runtime `-8.23%` shorter (`-8.73 min`) despite `+14.66%` more completion tokens across `+53.65%` more tool calls, with `0` watchdog triggers. *(Inherits Run A baseline Loop caveat below.)*
 - **B vs. C (Comparing two complete configurations):** Switching from Run B (`Loop On`) to Run C (`Loop Off + DFlash2`) reduced wall-clock time by `-54.61%` (`2.20x` faster) and raised end-to-end throughput by `+103.20%` (`2.03x`). Because both Loop and Drafting changed simultaneously, this compares two complete operating configurations rather than isolating DFlash2.
-- **Evidence Limitations & Run A Caveat (`*`):** `N=1` per configuration; `lapo.benchmark_capture` was not active (no machine-captured GPU telemetry); Strata `/metrics` returned HTML (`strata_metrics_fetch.reason="html_proxy_response"`), so modes were not telemetry-observed. In **Run A**, Strata Desktop's top panel showed `LOOP (2 STEPS): Off` while the lower native panel displayed `Loop (2 steps): On` (UI screenshots were reviewed locally and are not bundled in the repo), so A vs. B and A vs. C represent operator-intended comparisons rather than conclusively verified causal isolation. Throughput is end-to-end completion rate, not engine decode speed.
+- **Evidence Limitations & Run A Caveat (`*`):** `N=1` per configuration; `lapo.benchmark_capture` was not active (no machine-captured GPU telemetry); Strata `/metrics` returned HTML (`strata_metrics_fetch.reason="html_proxy_response"`), so engine modes were not telemetry-observed. In **Run A**, Strata Desktop's top panel showed `LOOP (2 STEPS): Off` while the lower native panel displayed `Loop (2 steps): On` (UI screenshots were reviewed locally and are not bundled in the repo), so A vs. B and A vs. C represent operator-intended comparisons rather than conclusively verified causal isolation. Reported `tok/s` values measure end-to-end session completion throughput, not raw engine decoder speed.
 ---
 ## Historical Benchmark (`v1.4.7`, `N=1` per Operator-Declared Config): Qwen4 on Strata 0.2.29
 Two unattended 9-phase builds of an interactive Three.js PBR 3D flower web app + PowerShell single-file bundler (`realistic-3d-flower.html`) were captured on identical hardware and LAPO settings:
